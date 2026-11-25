@@ -44,6 +44,7 @@ add_executable(${PROJECT_NAME}
   src/reimpl/android_ndk.c
   src/reimpl/egl_shim.c
   src/reimpl/glsl3_to_100.c
+  src/reimpl/fmod_vita.c
   src/reimpl/dynlib.c
   src/jni/unity_jni.c
   third_party/falso_jni/FalsoJNI.c

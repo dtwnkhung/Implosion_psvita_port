@@ -1,0 +1,206 @@
+#include "reimpl/fmod_vita.h"
+#include "jni/unity_jni.h"
+#include "reimpl/logger.h"
+
+#include <malloc.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <psp2/audioout.h>
+#include <psp2/kernel/threadmgr.h>
+
+static int g_fmod_buf_sentinel = 0xF0D0B0F0;
+
+static volatile int g_fmod_running = 0;
+static volatile int g_fmod_stop_req = 0;
+static SceUID g_fmod_thread = -1;
+static int g_audio_port = -1;
+
+static int16_t *g_pcm_buf = NULL;
+static size_t g_pcm_bytes = 0;
+static int g_pcm_frames = 512;
+static int g_sample_rate = 48000;
+static jobject g_fmod_obj = NULL;
+
+jobject fmod_vita_get_buffer_obj(void) { return (jobject)&g_fmod_buf_sentinel; }
+void *fmod_vita_get_buffer_addr(void) { return (void *)g_pcm_buf; }
+jlong fmod_vita_get_buffer_capacity(void) { return (jlong)g_pcm_bytes; }
+int fmod_vita_is_running(void) { return g_fmod_running; }
+
+static int is_valid_vita_rate(int hz) {
+    switch (hz) {
+        case 8000: case 11025: case 12000: case 16000:
+        case 22050: case 24000: case 32000: case 44100: case 48000:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int fmod_audio_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    typedef jint (*fmod_process_fn)(JNIEnv *, jobject, jobject);
+    fmod_process_fn fn_proc = (fmod_process_fn)unity_jni_get_native("fmodProcess");
+    if (!fn_proc) {
+        LOGE("[AUDIO] fmodProcess native not registered!");
+        g_fmod_running = 0;
+        return 0;
+    }
+
+    LOGI("[AUDIO] FMOD Vita audio thread started (port=%d, rate=%d Hz, grain=%d frames, buf=%u B)",
+         g_audio_port, g_sample_rate, g_pcm_frames, (unsigned)g_pcm_bytes);
+
+    uint32_t blocks = 0;
+    uint32_t nonzero_blocks = 0;
+    int logged_first_sound = 0;
+
+    while (!g_fmod_stop_req) {
+        memset(g_pcm_buf, 0, g_pcm_bytes);
+        jint rc = fn_proc(&jni, g_fmod_obj, fmod_vita_get_buffer_obj());
+        blocks++;
+
+        // Scan peak amplitude for telemetry (verifies real FMOD PCM mixing)
+        int peak = 0;
+        size_t nsamples = g_pcm_bytes / sizeof(int16_t);
+        for (size_t i = 0; i < nsamples; i += 8) {
+            int v = g_pcm_buf[i];
+            if (v < 0) v = -v;
+            if (v > peak) peak = v;
+        }
+        if (peak > 4) {
+            nonzero_blocks++;
+            if (!logged_first_sound) {
+                logged_first_sound = 1;
+                LOGI("[AUDIO] First non-silent FMOD PCM block #%u! peak=%d rc=%d", blocks, peak, (int)rc);
+            }
+        }
+        if (blocks == 1 || (blocks % 500) == 0) {
+            LOGI("[AUDIO] blocks=%u nonzero=%u peak=%d rc=%d", blocks, nonzero_blocks, peak, (int)rc);
+        }
+
+        if (g_audio_port >= 0) {
+            sceAudioOutOutput(g_audio_port, g_pcm_buf);
+        } else {
+            sceKernelDelayThread(10000);
+        }
+    }
+
+    LOGI("[AUDIO] FMOD Vita audio thread stopping (blocks=%u, nonzero=%u)", blocks, nonzero_blocks);
+    g_fmod_running = 0;
+    return 0;
+}
+
+void fmod_vita_start(jobject fmod_device_obj) {
+    if (g_fmod_running) {
+        LOGI("[AUDIO] fmod_vita_start called while already running");
+        return;
+    }
+    g_fmod_obj = fmod_device_obj;
+
+    typedef jint (*fmod_getinfo_fn)(JNIEnv *, jobject, jint);
+    fmod_getinfo_fn fn_info = (fmod_getinfo_fn)unity_jni_get_native("fmodGetInfo");
+
+    int info[6] = {0};
+    if (fn_info) {
+        for (int k = 0; k < 6; k++) {
+            info[k] = (int)fn_info(&jni, fmod_device_obj, (jint)k);
+        }
+        LOGI("[AUDIO] fmodGetInfo(0..5) = [%d, %d, %d, %d, %d, %d]",
+             info[0], info[1], info[2], info[3], info[4], info[5]);
+    }
+
+    // Standard FMOD 4.44 Android keys: 0=SAMPLERATE, 1=DSPBUFFERLENGTH, 2=DSPNUMBUFFERS, 3=MIXBUFFER, 4=CHANS
+    int rate = 48000;
+    if (is_valid_vita_rate(info[0])) {
+        rate = info[0];
+    } else if (is_valid_vita_rate(info[1])) {
+        rate = info[1];
+    }
+
+    int grain = 512;
+    if (info[1] >= 64 && info[1] <= 1024 && (info[1] % 64) == 0) {
+        grain = info[1];
+    } else if (info[3] >= 256 && info[3] <= 4096 && ((info[3] / 4) % 64) == 0) {
+        grain = info[3] / 4;
+    }
+    if (grain < 64) grain = 64;
+    if (grain > 1024) grain = 1024;
+    grain = (grain + 63) & ~63;
+
+    g_sample_rate = rate;
+    g_pcm_frames = grain;
+    g_pcm_bytes = (size_t)grain * 2 * sizeof(int16_t); // stereo S16LE
+
+    if (g_pcm_buf) {
+        free(g_pcm_buf);
+        g_pcm_buf = NULL;
+    }
+    g_pcm_buf = (int16_t *)memalign(64, g_pcm_bytes);
+    if (!g_pcm_buf) {
+        LOGE("[AUDIO] Failed to allocate %u B PCM buffer", (unsigned)g_pcm_bytes);
+        return;
+    }
+    memset(g_pcm_buf, 0, g_pcm_bytes);
+
+    if (g_audio_port < 0) {
+        g_audio_port = sceAudioOutOpenPort(
+            SCE_AUDIO_OUT_PORT_TYPE_BGM,
+            grain,
+            rate,
+            SCE_AUDIO_OUT_MODE_STEREO
+        );
+        if (g_audio_port < 0) {
+            LOGW("[AUDIO] sceAudioOutOpenPort(BGM, grain=%d, rate=%d) failed: 0x%08x; trying MAIN",
+                 grain, rate, (unsigned)g_audio_port);
+            g_audio_port = sceAudioOutOpenPort(
+                SCE_AUDIO_OUT_PORT_TYPE_MAIN,
+                grain,
+                rate,
+                SCE_AUDIO_OUT_MODE_STEREO
+            );
+        }
+        if (g_audio_port >= 0) {
+            int vols[2] = { SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB };
+            sceAudioOutSetVolume(g_audio_port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vols);
+            LOGI("[AUDIO] sceAudioOutOpenPort OK: port=%d, rate=%d Hz, grain=%d stereo S16LE",
+                 g_audio_port, rate, grain);
+        } else {
+            LOGE("[AUDIO] sceAudioOutOpenPort FAILED: 0x%08x", (unsigned)g_audio_port);
+        }
+    }
+
+    g_fmod_stop_req = 0;
+    g_fmod_running = 1;
+    g_fmod_thread = sceKernelCreateThread("fmod_vita_audio", fmod_audio_thread, 0x10000100, 0x20000, 0, 0, NULL);
+    if (g_fmod_thread >= 0) {
+        sceKernelStartThread(g_fmod_thread, 0, NULL);
+    } else {
+        LOGE("[AUDIO] Failed to create fmod_vita_audio thread: 0x%08x", (unsigned)g_fmod_thread);
+        g_fmod_running = 0;
+    }
+}
+
+void fmod_vita_stop(void) {
+    if (!g_fmod_running && g_fmod_thread < 0) return;
+    g_fmod_stop_req = 1;
+    if (g_fmod_thread >= 0) {
+        SceUInt timeout = 500000;
+        sceKernelWaitThreadEnd(g_fmod_thread, NULL, &timeout);
+        sceKernelDeleteThread(g_fmod_thread);
+        g_fmod_thread = -1;
+    }
+    g_fmod_running = 0;
+}
+
+void fmod_vita_close(void) {
+    fmod_vita_stop();
+    if (g_audio_port >= 0) {
+        sceAudioOutReleasePort(g_audio_port);
+        g_audio_port = -1;
+    }
+    if (g_pcm_buf) {
+        free(g_pcm_buf);
+        g_pcm_buf = NULL;
+        g_pcm_bytes = 0;
+    }
+}

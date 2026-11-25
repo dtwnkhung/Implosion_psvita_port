@@ -26,6 +26,7 @@ static const char *g_dlerror_msg = NULL;
 #define DL_HANDLE_ANDROID  ((void *)0x1003)
 #define DL_HANDLE_LIBC     ((void *)0x1004)
 #define DL_HANDLE_FIREBASE ((void *)0x1005)
+#define DL_HANDLE_BLUEDOVE ((void *)0x1006)
 
 // Offline third-party Google Firebase C++ SDK (SWIG P/Invoke) stubs for PS Vita
 typedef char *(*fb_swig_str_cb_t)(const char *);
@@ -39,6 +40,9 @@ static char *fb_ret_default_name(void) {
 static char *fb_ret_empty_str(void) {
     return g_fb_str_cb ? g_fb_str_cb("") : "";
 }
+
+static void bd_render_event_noop(int event_id) { (void)event_id; }
+static void *bd_get_render_event_func(void) { return (void *)&bd_render_event_noop; }
 
 static const char *prio_str(int p) {
     switch (p) {
@@ -308,9 +312,13 @@ void *bionic_dlopen(const char *filename, int flags) {
         LOGI("dlopen(\"%s\") -> DL_HANDLE_FIREBASE (offline SDK shim)", filename);
         return DL_HANDLE_FIREBASE;
     }
+    if (strstr(filename, "BlueDoveMediaRender") != NULL) {
+        LOGI("dlopen(\"%s\") -> DL_HANDLE_BLUEDOVE (video shim)", filename);
+        return DL_HANDLE_BLUEDOVE;
+    }
     if (strstr(filename, "libvulkan") != NULL || strstr(filename, "libOpenSLES") != NULL ||
         strstr(filename, "libmediandk") != NULL || strstr(filename, "OMX") != NULL ||
-        strstr(filename, "libBlueDove") != NULL || strstr(filename, "libAppGuard") != NULL) {
+        strstr(filename, "libAppGuard") != NULL) {
         g_dlerror_msg = "library disabled/not present on PS Vita";
         LOGW("dlopen(\"%s\") -> NULL (stubbed/disabled)", filename);
         return NULL;
@@ -325,6 +333,16 @@ void *bionic_dlsym(void *handle, const char *symbol) {
     g_dlerror_msg = NULL;
     if (!symbol) return NULL;
 
+    if (handle == DL_HANDLE_BLUEDOVE) {
+        if (strcmp(symbol, "EasyMovieTextureRender") == 0) {
+            return (void *)&bd_get_render_event_func;
+        }
+        static int bd_log = 0;
+        if (++bd_log <= 10) {
+            LOGI("[VIDEO] BlueDoveMediaRender stub dlsym(\"%s\") -> ret0", symbol);
+        }
+        return (void *)&fb_ret0;
+    }
     if (handle == DL_HANDLE_FIREBASE) {
         if (strstr(symbol, "SWIGRegisterStringCallback") != NULL) return (void *)&fb_register_str_cb;
         if (strstr(symbol, "DefaultName_get") != NULL || strstr(symbol, "NameInternal_get") != NULL) {

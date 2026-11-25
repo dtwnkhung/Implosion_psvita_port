@@ -294,10 +294,9 @@ int64_t bionic_lseek64(int fd, int64_t offset, int whence) { return (int64_t)lse
 int bionic_stat(const char *path, stat_bionic *buf) {
     if (!path || !buf) { errno = EINVAL; return -1; }
     if (strcmp(path, "/system/lib/libOpenSLES.so") == 0) {
-        memset(buf, 0, sizeof(*buf));
-        buf->st_mode = S_IFREG | 0644;
-        buf->st_size = 4096;
-        return 0;
+        // Force Unity/FMOD onto org/fmod/FMODAudioDevice -> PS Vita sceAudioOut driver
+        errno = ENOENT;
+        return -1;
     }
     char mapped[512];
     if (is_metadata_path(path)) {

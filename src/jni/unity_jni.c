@@ -1,4 +1,5 @@
 #include "jni/unity_jni.h"
+#include "reimpl/fmod_vita.h"
 #include "reimpl/logger.h"
 
 #include <FalsoJNI_Impl.h>
@@ -55,6 +56,7 @@ static int g_obj_iterator         = 0x11B;
 static int g_obj_alert_builder    = 0x11C;
 static int g_obj_alert_dialog     = 0x11D;
 static int g_obj_message          = 0x11E;
+static int g_obj_fmod_device      = 0x11F;
 static int g_obj_generic          = 0x199;
 
 static volatile jlong g_choreo_proxy_ptr = 0;
@@ -143,7 +145,60 @@ static jobject m_getParent(jmethodID id, va_list args) {
 static jobject m_getDefaultLocale(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_locale; }
 static jobject m_getLanguage(jmethodID id, va_list args) { (void)id; (void)args; return make_jstr("en"); }
 static jobject m_getCountry(jmethodID id, va_list args) { (void)id; (void)args; return make_jstr("US"); }
-static jobject m_getProperty(jmethodID id, va_list args) { (void)id; (void)args; return make_jstr(""); }
+static jobject get_property_impl(jstring jkey) {
+    if (!jkey) return make_jstr("");
+    const char *key = jni->GetStringUTFChars(&jni, jkey, NULL);
+    jobject res = make_jstr("");
+    if (key) {
+        if (strcmp(key, "android.media.property.OUTPUT_SAMPLE_RATE") == 0) {
+            res = make_jstr("48000");
+        } else if (strcmp(key, "android.media.property.OUTPUT_FRAMES_PER_BUFFER") == 0) {
+            res = make_jstr("512");
+        }
+        jni->ReleaseStringUTFChars(&jni, jkey, (char *)key);
+    }
+    return res;
+}
+static jobject m_getProperty(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    return get_property_impl(jkey);
+}
+
+static jobject m_fmod_init(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    LOGI("[AUDIO] new org/fmod/FMODAudioDevice()");
+    return (jobject)&g_obj_fmod_device;
+}
+static void m_fmod_start(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    fmod_vita_start((jobject)&g_obj_fmod_device);
+}
+static void m_fmod_stop(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    fmod_vita_stop();
+}
+static void m_fmod_close(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    fmod_vita_close();
+}
+static jboolean m_hasSystemFeature(jmethodID id, va_list args) {
+    (void)id;
+    jstring jfeat = va_arg(args, jstring);
+    if (!jfeat) return JNI_FALSE;
+    const char *f = jni->GetStringUTFChars(&jni, jfeat, NULL);
+    jboolean res = JNI_TRUE;
+    if (f && strstr(f, "audio.low_latency") != NULL) {
+        res = JNI_FALSE; // Use org/fmod/FMODAudioDevice -> PS Vita sceAudioOut
+    }
+    if (f) jni->ReleaseStringUTFChars(&jni, jfeat, (char *)f);
+    return res;
+}
+
+static jboolean m_fmod_isRunning(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return fmod_vita_is_running() ? JNI_TRUE : JNI_FALSE;
+}
 static jobject m_getClassLoader(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_generic; }
 static jobject m_getName(jmethodID id, va_list args) { (void)id; (void)args; return make_jstr("com.unity3d.player.UnityPlayer"); }
 static jobject m_getObbFilePath(jmethodID id, va_list args) {
@@ -597,6 +652,14 @@ enum {
     MID_system_load,
     MID_registerDisplayListener,
     MID_class_forName,
+    MID_fmod_init,
+    MID_fmod_start,
+    MID_fmod_stop,
+    MID_fmod_close,
+    MID_fmod_isRunning,
+    MID_fmod_startRecord,
+    MID_fmod_stopRecord,
+    MID_hasSystemFeature,
 };
 
 enum {
@@ -715,7 +778,7 @@ NameToMethodID nameToMethodId[] = {
     { MID_getString, "getString", METHOD_TYPE_OBJECT },
     { MID_nopVoid, "setClipboardText", METHOD_TYPE_VOID },
     { MID_retZeroInt, "getOrientation", METHOD_TYPE_INT },
-    { MID_retTrue, "hasSystemFeature", METHOD_TYPE_BOOLEAN },
+    { MID_hasSystemFeature, "hasSystemFeature", METHOD_TYPE_BOOLEAN },
     { MID_retFalse, "isFinishing", METHOD_TYPE_BOOLEAN },
     { MID_sb_init, "java/lang/StringBuilder/<init>", METHOD_TYPE_OBJECT },
     { MID_sb_append_str, "append", METHOD_TYPE_OBJECT },
@@ -805,6 +868,13 @@ NameToMethodID nameToMethodId[] = {
     { MID_system_load, "load", METHOD_TYPE_VOID },
     { MID_registerDisplayListener, "registerDisplayListener", METHOD_TYPE_VOID },
     { MID_class_forName, "forName", METHOD_TYPE_OBJECT },
+    { MID_fmod_init, "org/fmod/FMODAudioDevice/<init>", METHOD_TYPE_OBJECT },
+    { MID_fmod_start, "fmod_start", METHOD_TYPE_VOID },
+    { MID_fmod_stop, "fmod_stop", METHOD_TYPE_VOID },
+    { MID_fmod_close, "fmod_close", METHOD_TYPE_VOID },
+    { MID_fmod_isRunning, "isRunning", METHOD_TYPE_BOOLEAN },
+    { MID_fmod_startRecord, "startAudioRecord", METHOD_TYPE_INT },
+    { MID_fmod_stopRecord, "stopAudioRecord", METHOD_TYPE_VOID },
 };
 
 MethodsBoolean methodsBoolean[] = {
@@ -827,6 +897,8 @@ MethodsBoolean methodsBoolean[] = {
     { MID_handleMessage, m_retTrue },
     { MID_isBluetoothA2dpOn, m_retFalse },
     { MID_isSustainedPerformanceModeSupported, m_retFalse },
+    { MID_fmod_isRunning, m_fmod_isRunning },
+    { MID_hasSystemFeature, m_hasSystemFeature },
 };
 MethodsByte methodsByte[] = { { 0, NULL } };
 MethodsChar methodsChar[] = { { 0, NULL } };
@@ -847,6 +919,7 @@ MethodsInt methodsInt[] = {
     { MID_getDisplayId, m_ret0_int },
     { MID_checkCallingOrSelfPermission, m_ret0_int },
     { MID_parseInt, m_parseInt },
+    { MID_fmod_startRecord, m_ret0_int },
 };
 MethodsLong methodsLong[] = {
     { MID_getLong, m_ret0_long },
@@ -938,6 +1011,7 @@ MethodsObject methodsObject[] = {
     { MID_refl_getFieldID, m_refl_getFieldID },
     { MID_refl_newProxyInstance, m_retGenericObj },
     { MID_class_forName, m_class_forName },
+    { MID_fmod_init, m_fmod_init },
 };
 MethodsShort methodsShort[] = { { 0, NULL } };
 MethodsVoid methodsVoid[] = {
@@ -972,6 +1046,10 @@ MethodsVoid methodsVoid[] = {
     { MID_removeFrameCallback, m_nop_void },
     { MID_system_load, m_nop_void },
     { MID_registerDisplayListener, m_nop_void },
+    { MID_fmod_start, m_fmod_start },
+    { MID_fmod_stop, m_fmod_stop },
+    { MID_fmod_close, m_fmod_close },
+    { MID_fmod_stopRecord, m_nop_void },
 };
 
 NameToFieldID nameToFieldId[] = {
@@ -1165,6 +1243,9 @@ static jobject my_CallObjectMethodA(JNIEnv *env, jobject obj, jmethodID mid, con
     if ((intptr_t)mid == MID_getString && args) {
         return get_string_impl(obj, args[0].l, (obj == (jobject)&g_obj_prefs) ? args[1].l : NULL);
     }
+    if ((intptr_t)mid == MID_getProperty && args) {
+        return get_property_impl((jstring)args[0].l);
+    }
     return orig_CallObjectMethodA(env, obj, mid, args);
 }
 
@@ -1228,7 +1309,40 @@ static jthrowable my_ExceptionOccurred(JNIEnv *env) { (void)env; return g_pendin
 static jboolean my_ExceptionCheck(JNIEnv *env) { (void)env; return g_pending_exception ? JNI_TRUE : JNI_FALSE; }
 static void my_ExceptionClear(JNIEnv *env) { (void)env; g_pending_exception = NULL; }
 
+static void *my_GetDirectBufferAddress(JNIEnv *env, jobject buf) {
+    (void)env;
+    if (buf == fmod_vita_get_buffer_obj()) {
+        return fmod_vita_get_buffer_addr();
+    }
+    return NULL;
+}
+
+static jlong my_GetDirectBufferCapacity(JNIEnv *env, jobject buf) {
+    (void)env;
+    if (buf == fmod_vita_get_buffer_obj()) {
+        return fmod_vita_get_buffer_capacity();
+    }
+    return 0;
+}
+
 static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    const char *cname = safe_class_name(clazz);
+    if (cname && strcmp(cname, "org/fmod/FMODAudioDevice") == 0 && name) {
+        if (strcmp(name, "<init>") == 0) return (jmethodID)(intptr_t)MID_fmod_init;
+        if (strcmp(name, "start") == 0) return (jmethodID)(intptr_t)MID_fmod_start;
+        if (strcmp(name, "stop") == 0) return (jmethodID)(intptr_t)MID_fmod_stop;
+        if (strcmp(name, "close") == 0) return (jmethodID)(intptr_t)MID_fmod_close;
+        if (strcmp(name, "isRunning") == 0) return (jmethodID)(intptr_t)MID_fmod_isRunning;
+        if (strcmp(name, "startAudioRecord") == 0) return (jmethodID)(intptr_t)MID_fmod_startRecord;
+        if (strcmp(name, "stopAudioRecord") == 0) return (jmethodID)(intptr_t)MID_fmod_stopRecord;
+    }
+    if (cname && strstr(cname, "EasyMovieTexture") != NULL && name) {
+        if (strcmp(name, "<init>") == 0) return (jmethodID)(intptr_t)MID_obj_init;
+        if (sig && strstr(sig, ")V")) return (jmethodID)(intptr_t)MID_nopVoid;
+        if (sig && strstr(sig, ")I")) return (jmethodID)(intptr_t)MID_retZeroInt;
+        if (sig && strstr(sig, ")Z")) return (jmethodID)(intptr_t)MID_retFalse;
+        return (jmethodID)(intptr_t)MID_retNullObj;
+    }
     if (name && strcmp(name, "append") == 0 && sig) {
         if (strncmp(sig, "(I)", 3) == 0) {
             return (jmethodID)(intptr_t)MID_sb_append_int;
@@ -1300,6 +1414,8 @@ void unity_jni_init(void) {
     iface->ExceptionClear = my_ExceptionClear;
     iface->FromReflectedMethod = my_FromReflectedMethod;
     iface->FromReflectedField = my_FromReflectedField;
+    iface->GetDirectBufferAddress = my_GetDirectBufferAddress;
+    iface->GetDirectBufferCapacity = my_GetDirectBufferCapacity;
 
     orig_CallStaticObjectMethodA = iface->CallStaticObjectMethodA;
     iface->CallStaticObjectMethodA = my_CallStaticObjectMethodA;
