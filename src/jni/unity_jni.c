@@ -221,9 +221,50 @@ static void m_sendToTarget(jmethodID id, va_list args) {
 
 static jobject m_retGenericObj(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_generic; }
 static jobject m_retNullObj(jmethodID id, va_list args) { (void)id; (void)args; return NULL; }
-static jobject m_getString(jmethodID id, va_list args) {
-    (void)id; (void)args;
+static jobject get_string_impl(jobject self, jobject arg0, jobject arg1) {
+    if (self == (jobject)&g_obj_bundle) {
+        const char *key = arg0 ? jni->GetStringUTFChars(&jni, (jstring)arg0, NULL) : NULL;
+        jobject res = NULL;
+        if (key && strcmp(key, "unity.build-id") == 0) {
+            res = make_jstr("9bbdecee-e0b0-4f0d-9634-982e650f0378");
+            LOGI("[JNI] Bundle.getString(\"unity.build-id\") -> \"9bbdecee-e0b0-4f0d-9634-982e650f0378\"");
+        } else {
+            LOGI("[JNI] Bundle.getString(\"%s\") -> NULL", key ? key : "(null)");
+        }
+        if (arg0 && key) jni->ReleaseStringUTFChars(&jni, (jstring)arg0, (char *)key);
+        return res;
+    }
+    if (self == (jobject)&g_obj_prefs) {
+        return arg1 ? arg1 : (jobject)make_jstr("");
+    }
     return make_jstr("psvita-implosion-0001");
+}
+
+static jobject m_getString(jmethodID id, va_list args) {
+    (void)id;
+    jobject a0 = va_arg(args, jobject);
+    jobject a1 = (fjni_cur_this == (jobject)&g_obj_prefs) ? va_arg(args, jobject) : NULL;
+    return get_string_impl(fjni_cur_this, a0, a1);
+}
+
+static jobject class_for_name_impl(jstring jname) {
+    if (!jname) return NULL;
+    const char *s = jni->GetStringUTFChars(&jni, jname, NULL);
+    if (!s) return NULL;
+    char slash[256];
+    size_t i = 0;
+    for (; s[i] && i < sizeof(slash) - 1; i++) {
+        slash[i] = (s[i] == '.') ? '/' : s[i];
+    }
+    slash[i] = '\0';
+    jni->ReleaseStringUTFChars(&jni, jname, (char *)s);
+    return (jobject)intern_class(slash);
+}
+
+static jobject m_class_forName(jmethodID id, va_list args) {
+    (void)id;
+    jstring jname = va_arg(args, jstring);
+    return class_for_name_impl(jname);
 }
 
 // StringBuilder methods
@@ -329,6 +370,69 @@ static jobject m_retPrefsEditor(jmethodID id, va_list args) { (void)id; (void)ar
 static jobject m_retMap(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_map; }
 static jobject m_retSet(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_set; }
 static jobject m_retIterator(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_iterator; }
+
+static jint m_parseInt(jmethodID id, va_list args) {
+    (void)id;
+    jstring js = va_arg(args, jstring);
+    if (!js) return 0;
+    const char *s = jni->GetStringUTFChars(&jni, js, NULL);
+    jint v = s ? (jint)atoi(s) : 0;
+    if (s) jni->ReleaseStringUTFChars(&jni, js, (char *)s);
+    return v;
+}
+
+static jobject refl_get_ctor_impl(jclass cls, jstring jsig) {
+    const char *sig = jsig ? jni->GetStringUTFChars(&jni, jsig, NULL) : "()V";
+    jmethodID mid = jni->GetMethodID(&jni, cls, "<init>", sig ? sig : "()V");
+    if (!mid) mid = jni->GetMethodID(&jni, intern_class("java/lang/Object"), "<init>", "()V");
+    if (jsig && sig) jni->ReleaseStringUTFChars(&jni, jsig, (char *)sig);
+    return (jobject)mid;
+}
+
+static jobject refl_get_method_impl(jclass cls, jstring jname, jstring jsig, jboolean is_static) {
+    const char *name = jname ? jni->GetStringUTFChars(&jni, jname, NULL) : "";
+    const char *sig = jsig ? jni->GetStringUTFChars(&jni, jsig, NULL) : "()V";
+    jmethodID mid = is_static
+        ? jni->GetStaticMethodID(&jni, cls, name ? name : "", sig ? sig : "()V")
+        : jni->GetMethodID(&jni, cls, name ? name : "", sig ? sig : "()V");
+    if (jname && name) jni->ReleaseStringUTFChars(&jni, jname, (char *)name);
+    if (jsig && sig) jni->ReleaseStringUTFChars(&jni, jsig, (char *)sig);
+    return (jobject)mid;
+}
+
+static jobject refl_get_field_impl(jclass cls, jstring jname, jstring jsig, jboolean is_static) {
+    const char *name = jname ? jni->GetStringUTFChars(&jni, jname, NULL) : "";
+    const char *sig = jsig ? jni->GetStringUTFChars(&jni, jsig, NULL) : "I";
+    jfieldID fid = is_static
+        ? jni->GetStaticFieldID(&jni, cls, name ? name : "", sig ? sig : "I")
+        : jni->GetFieldID(&jni, cls, name ? name : "", sig ? sig : "I");
+    if (jname && name) jni->ReleaseStringUTFChars(&jni, jname, (char *)name);
+    if (jsig && sig) jni->ReleaseStringUTFChars(&jni, jsig, (char *)sig);
+    return (jobject)fid;
+}
+
+static jobject m_refl_getConstructorID(jmethodID id, va_list args) {
+    (void)id;
+    jclass cls = va_arg(args, jclass);
+    jstring jsig = va_arg(args, jstring);
+    return refl_get_ctor_impl(cls, jsig);
+}
+static jobject m_refl_getMethodID(jmethodID id, va_list args) {
+    (void)id;
+    jclass cls = va_arg(args, jclass);
+    jstring jname = va_arg(args, jstring);
+    jstring jsig = va_arg(args, jstring);
+    jboolean is_static = (jboolean)va_arg(args, int);
+    return refl_get_method_impl(cls, jname, jsig, is_static);
+}
+static jobject m_refl_getFieldID(jmethodID id, va_list args) {
+    (void)id;
+    jclass cls = va_arg(args, jclass);
+    jstring jname = va_arg(args, jstring);
+    jstring jsig = va_arg(args, jstring);
+    jboolean is_static = (jboolean)va_arg(args, int);
+    return refl_get_field_impl(cls, jname, jsig, is_static);
+}
 
 static jint m_ret0_int(jmethodID id, va_list args) { (void)id; (void)args; return 0; }
 static jint m_ret1_int(jmethodID id, va_list args) { (void)id; (void)args; return 1; }
@@ -483,6 +587,16 @@ enum {
     MID_choreo_getInstance,
     MID_postFrameCallback,
     MID_removeFrameCallback,
+    MID_refl_getConstructorID,
+    MID_refl_getMethodID,
+    MID_refl_getFieldID,
+    MID_refl_newProxyInstance,
+    MID_parseInt,
+    MID_isBluetoothA2dpOn,
+    MID_isSustainedPerformanceModeSupported,
+    MID_system_load,
+    MID_registerDisplayListener,
+    MID_class_forName,
 };
 
 enum {
@@ -533,6 +647,11 @@ enum {
     FID_SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
     FID_SCREEN_ORIENTATION_FULL_SENSOR,
     FID_what,
+    FID_POWER_SERVICE,
+    FID_AUDIO_SERVICE,
+    FID_FEATURE_AUDIO_LOW_LATENCY,
+    FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER,
+    FID_PROPERTY_OUTPUT_SAMPLE_RATE,
 };
 
 NameToMethodID nameToMethodId[] = {
@@ -676,6 +795,16 @@ NameToMethodID nameToMethodId[] = {
     { MID_choreo_getInstance, "getInstance", METHOD_TYPE_OBJECT },
     { MID_postFrameCallback, "postFrameCallback", METHOD_TYPE_VOID },
     { MID_removeFrameCallback, "removeFrameCallback", METHOD_TYPE_VOID },
+    { MID_refl_getConstructorID, "getConstructorID", METHOD_TYPE_OBJECT },
+    { MID_refl_getMethodID, "getMethodID", METHOD_TYPE_OBJECT },
+    { MID_refl_getFieldID, "getFieldID", METHOD_TYPE_OBJECT },
+    { MID_refl_newProxyInstance, "newProxyInstance", METHOD_TYPE_OBJECT },
+    { MID_parseInt, "parseInt", METHOD_TYPE_INT },
+    { MID_isBluetoothA2dpOn, "isBluetoothA2dpOn", METHOD_TYPE_BOOLEAN },
+    { MID_isSustainedPerformanceModeSupported, "isSustainedPerformanceModeSupported", METHOD_TYPE_BOOLEAN },
+    { MID_system_load, "load", METHOD_TYPE_VOID },
+    { MID_registerDisplayListener, "registerDisplayListener", METHOD_TYPE_VOID },
+    { MID_class_forName, "forName", METHOD_TYPE_OBJECT },
 };
 
 MethodsBoolean methodsBoolean[] = {
@@ -696,6 +825,8 @@ MethodsBoolean methodsBoolean[] = {
     { MID_contains, m_retFalse },
     { MID_hasVibrator, m_retFalse },
     { MID_handleMessage, m_retTrue },
+    { MID_isBluetoothA2dpOn, m_retFalse },
+    { MID_isSustainedPerformanceModeSupported, m_retFalse },
 };
 MethodsByte methodsByte[] = { { 0, NULL } };
 MethodsChar methodsChar[] = { { 0, NULL } };
@@ -715,6 +846,7 @@ MethodsInt methodsInt[] = {
     { MID_string_length, m_string_length },
     { MID_getDisplayId, m_ret0_int },
     { MID_checkCallingOrSelfPermission, m_ret0_int },
+    { MID_parseInt, m_parseInt },
 };
 MethodsLong methodsLong[] = {
     { MID_getLong, m_ret0_long },
@@ -801,6 +933,11 @@ MethodsObject methodsObject[] = {
     { MID_obtainMessage, m_obtainMessage },
     { MID_boolean_init, m_retGenericObj },
     { MID_choreo_getInstance, m_retGenericObj },
+    { MID_refl_getConstructorID, m_refl_getConstructorID },
+    { MID_refl_getMethodID, m_refl_getMethodID },
+    { MID_refl_getFieldID, m_refl_getFieldID },
+    { MID_refl_newProxyInstance, m_retGenericObj },
+    { MID_class_forName, m_class_forName },
 };
 MethodsShort methodsShort[] = { { 0, NULL } };
 MethodsVoid methodsVoid[] = {
@@ -833,6 +970,8 @@ MethodsVoid methodsVoid[] = {
     { MID_sendToTarget, m_sendToTarget },
     { MID_postFrameCallback, m_nop_void },
     { MID_removeFrameCallback, m_nop_void },
+    { MID_system_load, m_nop_void },
+    { MID_registerDisplayListener, m_nop_void },
 };
 
 NameToFieldID nameToFieldId[] = {
@@ -883,6 +1022,11 @@ NameToFieldID nameToFieldId[] = {
     { FID_SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "SCREEN_ORIENTATION_REVERSE_LANDSCAPE", FIELD_TYPE_INT },
     { FID_SCREEN_ORIENTATION_FULL_SENSOR, "SCREEN_ORIENTATION_FULL_SENSOR", FIELD_TYPE_INT },
     { FID_what, "what", FIELD_TYPE_INT },
+    { FID_POWER_SERVICE, "POWER_SERVICE", FIELD_TYPE_OBJECT },
+    { FID_AUDIO_SERVICE, "AUDIO_SERVICE", FIELD_TYPE_OBJECT },
+    { FID_FEATURE_AUDIO_LOW_LATENCY, "FEATURE_AUDIO_LOW_LATENCY", FIELD_TYPE_OBJECT },
+    { FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER, "PROPERTY_OUTPUT_FRAMES_PER_BUFFER", FIELD_TYPE_OBJECT },
+    { FID_PROPERTY_OUTPUT_SAMPLE_RATE, "PROPERTY_OUTPUT_SAMPLE_RATE", FIELD_TYPE_OBJECT },
 };
 
 FieldsBoolean fieldsBoolean[] = { { 0, JNI_FALSE } };
@@ -943,6 +1087,11 @@ FieldsObject fieldsObject[] = {
     { FID_DISPLAY_SERVICE, NULL },
     { FID_VIBRATOR_SERVICE, NULL },
     { FID_MEDIA_ROUTER_SERVICE, NULL },
+    { FID_POWER_SERVICE, NULL },
+    { FID_AUDIO_SERVICE, NULL },
+    { FID_FEATURE_AUDIO_LOW_LATENCY, NULL },
+    { FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER, NULL },
+    { FID_PROPERTY_OUTPUT_SAMPLE_RATE, NULL },
 };
 
 __FALSOJNI_IMPL_CONTAINER_SIZES
@@ -979,11 +1128,31 @@ static jmethodID my_FromReflectedMethod(JNIEnv *env, jobject method) {
     return (jmethodID)method;
 }
 
+static jfieldID my_FromReflectedField(JNIEnv *env, jobject field) {
+    (void)env;
+    return (jfieldID)field;
+}
+
 static jobject my_CallStaticObjectMethodA(JNIEnv *env, jclass clazz, jmethodID mid, const jvalue *args) {
     if ((intptr_t)mid == MID_newInterfaceProxy && args) {
         g_choreo_proxy_ptr = args[0].j;
         LOGI("[JNI] newInterfaceProxy[A](ptr=0x%llx)", (unsigned long long)g_choreo_proxy_ptr);
         return (jobject)&g_obj_generic;
+    }
+    if ((intptr_t)mid == MID_refl_getConstructorID && args) {
+        return refl_get_ctor_impl((jclass)args[0].l, (jstring)args[1].l);
+    }
+    if ((intptr_t)mid == MID_refl_getMethodID && args) {
+        return refl_get_method_impl((jclass)args[0].l, (jstring)args[1].l, (jstring)args[2].l, args[3].z);
+    }
+    if ((intptr_t)mid == MID_refl_getFieldID && args) {
+        return refl_get_field_impl((jclass)args[0].l, (jstring)args[1].l, (jstring)args[2].l, args[3].z);
+    }
+    if ((intptr_t)mid == MID_refl_newProxyInstance) {
+        return (jobject)&g_obj_generic;
+    }
+    if ((intptr_t)mid == MID_class_forName && args) {
+        return class_for_name_impl((jstring)args[0].l);
     }
     return orig_CallStaticObjectMethodA(env, clazz, mid, args);
 }
@@ -992,6 +1161,9 @@ static jobject my_CallObjectMethodA(JNIEnv *env, jobject obj, jmethodID mid, con
     if ((intptr_t)mid == MID_obtainMessage && args) {
         g_msg_what = args[0].i;
         return (jobject)&g_obj_message;
+    }
+    if ((intptr_t)mid == MID_getString && args) {
+        return get_string_impl(obj, args[0].l, (obj == (jobject)&g_obj_prefs) ? args[1].l : NULL);
     }
     return orig_CallObjectMethodA(env, obj, mid, args);
 }
@@ -1127,6 +1299,7 @@ void unity_jni_init(void) {
     iface->ExceptionCheck = my_ExceptionCheck;
     iface->ExceptionClear = my_ExceptionClear;
     iface->FromReflectedMethod = my_FromReflectedMethod;
+    iface->FromReflectedField = my_FromReflectedField;
 
     orig_CallStaticObjectMethodA = iface->CallStaticObjectMethodA;
     iface->CallStaticObjectMethodA = my_CallStaticObjectMethodA;
@@ -1170,6 +1343,11 @@ void unity_jni_init(void) {
     set_obj_field(FID_DISPLAY_SERVICE, make_jstr("display"));
     set_obj_field(FID_VIBRATOR_SERVICE, make_jstr("vibrator"));
     set_obj_field(FID_MEDIA_ROUTER_SERVICE, make_jstr("media_router"));
+    set_obj_field(FID_POWER_SERVICE, make_jstr("power"));
+    set_obj_field(FID_AUDIO_SERVICE, make_jstr("audio"));
+    set_obj_field(FID_FEATURE_AUDIO_LOW_LATENCY, make_jstr("android.hardware.audio.low_latency"));
+    set_obj_field(FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER, make_jstr("android.media.property.OUTPUT_FRAMES_PER_BUFFER"));
+    set_obj_field(FID_PROPERTY_OUTPUT_SAMPLE_RATE, make_jstr("android.media.property.OUTPUT_SAMPLE_RATE"));
 
     LOGI("unity_jni_init complete");
 }

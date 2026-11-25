@@ -243,6 +243,9 @@ int bionic_open(const char *path, int flags, ...) {
         g_fd_table[fd].in_use = 1;
         g_fd_table[fd].flags = nflags & ~(O_CREAT | O_TRUNC | O_EXCL);
         snprintf(g_fd_table[fd].path, sizeof(g_fd_table[fd].path), "%s", mapped);
+        if (strstr(mapped, ".obb") != NULL) {
+            LOGI("[OBB-IO] open(%s -> %s, 0x%x) -> fd=%d", path ? path : "", mapped, flags, fd);
+        }
     }
     if (fd < 0 && path && strstr(path, "/proc/") == NULL && strstr(path, "/sys/") == NULL) {
         LOGW("open(%s -> %s, 0x%x) failed (errno=%d)", path, mapped, flags, errno);
@@ -250,7 +253,14 @@ int bionic_open(const char *path, int flags, ...) {
     return fd;
 }
 
+static int is_obb_fd(int fd) {
+    return (fd >= 0 && fd < MAX_TRACKED_FDS && g_fd_table[fd].in_use && strstr(g_fd_table[fd].path, ".obb") != NULL);
+}
+
 int bionic_close(int fd) {
+    if (is_obb_fd(fd)) {
+        LOGI("[OBB-IO] close(fd=%d)", fd);
+    }
     if (fd >= 0 && fd < MAX_TRACKED_FDS) {
         g_fd_table[fd].in_use = 0;
     }
@@ -310,6 +320,9 @@ int bionic_fstat(int fd, stat_bionic *buf) {
     struct stat st;
     int rc = fstat(fd, &st);
     if (rc == 0) stat_newlib_to_bionic(&st, buf);
+    if (is_obb_fd(fd)) {
+        LOGI("[OBB-IO] fstat(fd=%d) -> rc=%d st_size=%lld", fd, rc, rc == 0 ? (long long)buf->st_size : -1LL);
+    }
     return rc;
 }
 

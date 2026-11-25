@@ -14,7 +14,7 @@
 #include <psp2/power.h>
 #include <psp2/sysmodule.h>
 
-int _newlib_heap_size_user = 180 * 1024 * 1024;
+int _newlib_heap_size_user = 264 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 static so_module g_mod_main;

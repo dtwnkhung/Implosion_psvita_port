@@ -21,10 +21,24 @@ char *bionic_environ[4] = { "HOME=" DATA_PATH, "TMPDIR=" DATA_PATH "cache", NULL
 
 static const char *g_dlerror_msg = NULL;
 
-#define DL_HANDLE_GLES    ((void *)0x1001)
-#define DL_HANDLE_EGL     ((void *)0x1002)
-#define DL_HANDLE_ANDROID ((void *)0x1003)
-#define DL_HANDLE_LIBC    ((void *)0x1004)
+#define DL_HANDLE_GLES     ((void *)0x1001)
+#define DL_HANDLE_EGL      ((void *)0x1002)
+#define DL_HANDLE_ANDROID  ((void *)0x1003)
+#define DL_HANDLE_LIBC     ((void *)0x1004)
+#define DL_HANDLE_FIREBASE ((void *)0x1005)
+
+// Offline third-party Google Firebase C++ SDK (SWIG P/Invoke) stubs for PS Vita
+typedef char *(*fb_swig_str_cb_t)(const char *);
+static fb_swig_str_cb_t g_fb_str_cb = NULL;
+static void fb_register_str_cb(fb_swig_str_cb_t cb) { g_fb_str_cb = cb; }
+static int fb_ret0(void) { return 0; }
+static void *fb_ret_handle(void) { return (void *)0xF1BA0001; }
+static char *fb_ret_default_name(void) {
+    return g_fb_str_cb ? g_fb_str_cb("[DEFAULT]") : "[DEFAULT]";
+}
+static char *fb_ret_empty_str(void) {
+    return g_fb_str_cb ? g_fb_str_cb("") : "";
+}
 
 static const char *prio_str(int p) {
     switch (p) {
@@ -290,10 +304,13 @@ void *bionic_dlopen(const char *filename, int flags) {
         strstr(filename, "libdl.so") != NULL || strstr(filename, "liblog.so") != NULL) {
         return DL_HANDLE_LIBC;
     }
+    if (strstr(filename, "libFirebase") != NULL) {
+        LOGI("dlopen(\"%s\") -> DL_HANDLE_FIREBASE (offline SDK shim)", filename);
+        return DL_HANDLE_FIREBASE;
+    }
     if (strstr(filename, "libvulkan") != NULL || strstr(filename, "libOpenSLES") != NULL ||
         strstr(filename, "libmediandk") != NULL || strstr(filename, "OMX") != NULL ||
-        strstr(filename, "libFirebase") != NULL || strstr(filename, "libBlueDove") != NULL ||
-        strstr(filename, "libAppGuard") != NULL) {
+        strstr(filename, "libBlueDove") != NULL || strstr(filename, "libAppGuard") != NULL) {
         g_dlerror_msg = "library disabled/not present on PS Vita";
         LOGW("dlopen(\"%s\") -> NULL (stubbed/disabled)", filename);
         return NULL;
@@ -308,6 +325,24 @@ void *bionic_dlsym(void *handle, const char *symbol) {
     g_dlerror_msg = NULL;
     if (!symbol) return NULL;
 
+    if (handle == DL_HANDLE_FIREBASE) {
+        if (strstr(symbol, "SWIGRegisterStringCallback") != NULL) return (void *)&fb_register_str_cb;
+        if (strstr(symbol, "DefaultName_get") != NULL || strstr(symbol, "NameInternal_get") != NULL) {
+            return (void *)&fb_ret_default_name;
+        }
+        if (strstr(symbol, "error_message") != NULL || strstr(symbol, "String") != NULL) {
+            return (void *)&fb_ret_empty_str;
+        }
+        if (strstr(symbol, "CreateInternal") != NULL || strstr(symbol, "FixAndroidDependencies") != NULL ||
+            strstr(symbol, "SWIGUpcast") != NULL || strstr(symbol, "new_") != NULL) {
+            return (void *)&fb_ret_handle;
+        }
+        static int fb_log_cnt = 0;
+        if (++fb_log_cnt <= 25) {
+            LOGI("[FIREBASE] stub dlsym(\"%s\") -> ret0", symbol);
+        }
+        return (void *)&fb_ret0;
+    }
     if (handle == DL_HANDLE_GLES || handle == DL_HANDLE_EGL) {
         void *p = egl_shim_get_proc_address(symbol);
         if (!p) {
