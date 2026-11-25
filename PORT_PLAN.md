@@ -28,3 +28,25 @@ Không viết lại logic game; mọi thay đổi chỉ ở lớp shim/hook. Hoo
 - **M5 – Ổn định & hiệu năng**: chơi hết chương 1 trên Vita3K, tối ưu (giảm res render, shader cache), đóng gói VPK + README hướng dẫn copy OBB.
 
 Hết mốc: commit `impl(Mx): finalize`, tag `mx-done`, sang mốc tiếp không hỏi (trừ cổng M0).
+
+## 5. Tham khảo port Android→Vita thực tế (9mm-vita, asphalt8-vita)
+Cả hai là game native Gameloft (một .so), không phải Unity — chỉ tái dùng phần loader/JNI/GL.
+- **Loader**: so_util (`so_load`, `so_relocate`, `so_resolve(mod, default_dynlib, sizeof, 0)`), bảng `default_dynlib` `{ "sym", (uintptr_t)&sym }`; symbol thiếu log lỗi, trả NULL. `dlopen` trả NULL có chủ đích, `mprotect` stub 0. Ở Implosion cần tự cài `dlopen/dlsym` giữa libmain→libunity→libil2cpp (Unity nạp libil2cpp bằng dlopen) → trả handle so_util thật.
+- **Khoá đúng phiên bản**: kiểm tra kích thước/hash .so trước khi nạp (9mm: 11524815 byte; Asphalt8: hash APK/OBB), patch byte có kiểm preimage, sai → dừng. Áp dụng: v1.5.6, hash libunity/libil2cpp ghi trong `PATCHES.md`.
+- **JNI**: FalsoJNI; `JNI_OnLoad(&jvm)`, `java_init()` tạo jstring `Build.*`; lấy entry `Java_com_unity3d_player_UnityPlayer_native*` qua `so_symbol`; vòng lặp chính: poll input → nativeRender → `vglSwapBuffers` trên main thread.
+- **ABI/Build**: VitaSDK softfp (`-mfloat-abi=softfp -O3 -ffast-math`), vitaGL `SOFTFP_ABI=1 NO_DEBUG=1`, `git clone --recursive`.
+- **Bộ nhớ/luồng**: `_newlib_heap_size_user` ≈256 MB (Implosion có thể cần nhiều hơn → đo), `sceUserMainThreadStackSize` 4 MB+ (Unity đệ quy sâu), `sceLibcHeapSize` 4 MB. Pthread: tra object bằng hash có giới hạn, giải phóng sync object khi guest free.
+- **Shader**: libshacccg tại `ur0:data/libshacccg.suprx` (hoặc `ur0:data/external/`), cache shader ghi temp rồi rename; xoá shader chờ GPU xong.
+- **Render**: có thể render nội bộ 85% (816×462) để đạt ~60 FPS; vitaGL speedhack "safer draw".
+- **File/OBB**: AAsset tự cài (`reimpl/asset_manager.cpp`); OBB giữ nguyên dạng zip (Asphalt8: cache central-directory rồi giải phóng) — không giải nén 2 GB nếu không cần; remap đường dẫn Android → `ux0:data/implosion/`.
+- **Audio**: OpenSLES shim → sceAudio, khớp sample rate nguồn; truy vấn trạng thái không được block.
+- **Input**: analog → joystick ảo/touch giả hoặc Android gamepad events; nút → điểm touch HUD.
+- **Plugin người dùng**: `kubridge.skprx` (bắt buộc), `fd_fix.skprx` (bỏ nếu dùng rePatch).
+- **Lỗi đã biết của họ**: null-pointer khi streaming mà Android chịu được → cần map trang 0 hoặc patch có ghi chép.
+
+## 6. Công cụ RE: REA (https://github.com/morluto/rea, MIT)
+Cài: `npm install --global rea-agents` (Node 22.23.4+/24.22.1+), hoặc `npx rea-agents setup` để đăng ký MCP.
+- `rea inspect-il2cpp-metadata <abs>/global-metadata.dat --json` → tên type/method + địa chỉ code (dùng ở M0 kiểm tra metadata có bị mã hoá không; REA KHÔNG giải mã metadata).
+- `rea inspect-artifact` / `extract-artifact` cho UnityFS AssetBundle trong OBB (kiểm định dạng, shader GLES trong bundle).
+- `rea analyze <abs>/libil2cpp.so --provider ghidra --json --evidence_output analysis/rea/...` → pseudocode hàm cần hook (dùng Ghidra cục bộ đã có). Lưu evidence vào `analysis/rea/` làm bằng chứng cho mỗi mục trong PATCHES.md.
+- Dùng song song Il2CppDumper; đối chiếu chéo khi lệch.
