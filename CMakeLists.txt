@@ -16,12 +16,17 @@ set(VITA_TITLEID  "IMPL00001")
 set(VITA_VERSION  "00.01")
 set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
 
+option(IMPL_TEST_HARNESS "Enable replay.txt input injection and glReadPixels PPM capture (test builds only)" OFF)
+
 add_definitions(
   -D_GNU_SOURCE
   -D__POSIX_VISIBLE=999999
   -DFALSOJNI_DEBUGLEVEL=2
   -DDATA_PATH="ux0:data/implosion/"
 )
+if(IMPL_TEST_HARNESS)
+  add_definitions(-DIMPL_TEST_HARNESS=1)
+endif()
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu++17 -O2 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
@@ -47,6 +52,7 @@ add_executable(${PROJECT_NAME}
   src/reimpl/fmod_vita.c
   src/reimpl/input_vita.c
   src/reimpl/prefs_store.c
+  src/reimpl/test_harness.c
   src/reimpl/dynlib.c
   src/jni/unity_jni.c
   third_party/falso_jni/FalsoJNI.c

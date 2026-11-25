@@ -1,6 +1,7 @@
 #include "reimpl/egl_shim.h"
 #include "reimpl/glsl3_to_100.h"
 #include "reimpl/logger.h"
+#include "reimpl/test_harness.h"
 
 #include <malloc.h>
 #include <stdio.h>
@@ -1292,6 +1293,7 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         g_last_fps_us = now;
         g_last_fps_frame = idx;
     }
+    test_harness_before_swap(idx);
     vglSwapBuffers(GL_FALSE);
     return EGL_TRUE;
 }

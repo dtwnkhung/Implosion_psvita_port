@@ -1,4 +1,5 @@
 #include "reimpl/logger.h"
+#include "reimpl/test_harness.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +49,7 @@ void impl_log_vprintf(const char *tag, const char *fmt, va_list ap) {
         sceIoWrite(g_log_fd, line, (SceSize)n);
     }
     if (g_log_mtx_init) sceKernelUnlockLwMutex(&g_log_mtx, 1);
+    test_harness_on_log(msg);
 }
 
 void impl_log_printf(const char *tag, const char *fmt, ...) {

@@ -1,4 +1,5 @@
 #include "reimpl/input_vita.h"
+#include "reimpl/test_harness.h"
 #include "jni/unity_jni.h"
 #include "reimpl/logger.h"
 
@@ -192,6 +193,7 @@ void input_vita_poll_and_inject(jobject unity_player) {
     SceCtrlData pad;
     memset(&pad, 0, sizeof(pad));
     if (sceCtrlPeekBufferPositive(0, &pad, 1) >= 0) {
+        test_harness_apply_ctrl(&pad);
         static const struct { uint32_t vita_bit; int android_key; } kmap[] = {
             { SCE_CTRL_CROSS,    AKEYCODE_BUTTON_A },
             { SCE_CTRL_CIRCLE,   AKEYCODE_BUTTON_B },
@@ -256,6 +258,7 @@ void input_vita_poll_and_inject(jobject unity_player) {
     SceTouchData td;
     memset(&td, 0, sizeof(td));
     if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0) {
+        test_harness_apply_touch(&td, g_touch_max_x, g_touch_max_y);
         TouchPointer cur[MAX_POINTERS];
         int cur_cnt = (int)td.reportNum;
         if (cur_cnt > MAX_POINTERS) cur_cnt = MAX_POINTERS;
