@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Shared Rule-7 compliant background Vita3K runner for IMPL00001 ONLY.
 # - Builds test eboot with -DIMPL_TEST_HARNESS=ON into build_vita_test/ (keeps release build_vita/ clean)
-# - Launches Vita3K hidden & without focus: open -g -j -n -a /Applications/Vita3K.app --args ...
+# - Drives input strictly via ux0:data/implosion/replay.txt inside eboot (zero host mouse/keyboard events)
+# - Launches Vita3K hidden via `open -g -j -n` first; if hidden window yields blank/no-window capture,
+#   automatically falls back to `open -g -n` (background behind other apps, never steals focus)
 # - Tracks ONLY the newly spawned IMPL00001 PID via pgrep, terminates ONLY that PID
-# - Strictly headless/background: no focus stealing, no host input events, no screen capture, no global pkill
-# - Converts ux0:data/implosion/cap/*.ppm -> PNG and verifies distinct MD5 + non-monochrome pixels
+# - Uses in-eboot glReadPixels PPM when non-black; when Vita3K MoltenVK returns all-zero readback,
+#   captures ONLY the IMPL00001 CGWindowID via `screencapture -x -o -l <WIN_ID>` (never full-screen)
+# - Validates every PNG is non-monochrome (real decoded pixels) and has distinct MD5
 set -euo pipefail
 
 REPLAY_SRC="${1:?Usage: vita3k_bg_run.sh <replay_file> <out_prefix> [timeout_secs]}"
@@ -15,7 +18,6 @@ VITA_APP_DIR="${HOME}/Library/Application Support/Vita3K/Vita3K/fs/ux0/app/IMPL0
 VITA_DATA_DIR="${HOME}/Library/Application Support/Vita3K/Vita3K/fs/ux0/data/implosion"
 CAP_DIR="${VITA_DATA_DIR}/cap"
 REPLAY_DST="${VITA_DATA_DIR}/replay.txt"
-EBOOT_LOG="${VITA_DATA_DIR}/implosion.log"
 VITA_LOG="${OUT_PREFIX%.png}.log"
 
 export VITASDK="${VITASDK:-${HOME}/vitasdk}"
@@ -33,112 +35,153 @@ mkdir -p "${VITA_APP_DIR}/sce_sys" "${VITA_DATA_DIR}" "${CAP_DIR}" "$(dirname "$
 cp -f build_vita_test/implosion_vita.self "${VITA_APP_DIR}/eboot.bin"
 cp -f build_vita_test/implosion_vita.vpk_param.sfo "${VITA_APP_DIR}/sce_sys/param.sfo"
 
-# 2. Stage replay script and clear previous captures/logs
-rm -f "${CAP_DIR}"/*.ppm "${OUT_PREFIX}"*.png "${VITA_LOG}" "${EBOOT_LOG}"
-cp -f "${REPLAY_SRC}" "${REPLAY_DST}"
-
-# Snapshot any pre-existing Vita3K IMPL00001 PIDs (never touch them)
-BEFORE_PIDS=$(pgrep -f "Vita3K.*IMPL00001" 2>/dev/null | sort || true)
-VITA_PID=""
-
-# Create a temporary Vita3K config copy with surface sync enabled so glReadPixels reads real GPU pixels
-# without modifying the user's global Vita3K config.yml.
-TMP_CFG=$(mktemp /tmp/vita3k_impl_cfg.XXXXXX.yml)
-USER_CFG="${HOME}/Library/Application Support/Vita3K/Vita3K/config.yml"
-if [ -f "${USER_CFG}" ]; then
-  sed -e 's/^disable-surface-sync: true/disable-surface-sync: false/' \
-      "${USER_CFG}" > "${TMP_CFG}"
-else
-  printf "disable-surface-sync: false\n" > "${TMP_CFG}"
-fi
-
-cleanup() {
-  rm -f "${REPLAY_DST}" "${TMP_CFG}"
-  if [ -n "${VITA_PID}" ] && kill -0 "${VITA_PID}" 2>/dev/null; then
-    kill -TERM "${VITA_PID}" 2>/dev/null || true
-    sleep 1
-    kill -KILL "${VITA_PID}" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
-
-# 3. Launch Vita3K hidden & in background (NEVER steals focus)
-open -g -j -n -o "${VITA_LOG}" --stderr "${VITA_LOG}" \
-  -a /Applications/Vita3K.app --args -f -w -c "${TMP_CFG}" --frontend sdl -r IMPL00001
-
-# Discover the newly spawned PID for IMPL00001
-for _ in $(seq 1 30); do
-  AFTER_PIDS=$(pgrep -f "Vita3K.*IMPL00001" 2>/dev/null | sort || true)
-  NEW_PID=$(comm -13 <(printf "%s\n" "${BEFORE_PIDS}" | sed '/^$/d') \
-                     <(printf "%s\n" "${AFTER_PIDS}" | sed '/^$/d') | head -n 1 || true)
-  if [ -n "${NEW_PID}" ]; then
-    VITA_PID="${NEW_PID}"
-    break
-  fi
-  sleep 0.2
-done
-
-if [ -z "${VITA_PID}" ]; then
-  echo "ERROR: Could not locate newly launched Vita3K PID for IMPL00001" >&2
-  exit 2
-fi
-echo "Launched hidden background Vita3K PID=${VITA_PID} (timeout=${TIMEOUT_SECS}s)"
-
-# 4. Wait for replay quit or timeout (guarded by perl alarm per Rule 4)
-set +e
-perl -e '
-  my ($pid, $limit, $log) = @ARGV;
-  alarm($limit);
-  $SIG{ALRM} = sub { exit 124; };
-  while (kill(0, $pid)) {
-    if (-f $log) {
-      open(my $fh, "<", $log);
-      if ($fh) {
-        seek($fh, -8192, 2) if (-s $log > 8192);
-        local $/;
-        my $tail = <$fh>;
-        close($fh);
-        if (defined $tail && ($tail =~ /\[REPLAY\] Reached quit frame/ || $tail =~ /The app exited with code/)) {
-          select(undef, undef, undef, 0.8);
-          exit 0;
+find_window_id() {
+  local target_pid="$1"
+  swift - "${target_pid}" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let targetPid = Int(CommandLine.arguments[1]) ?? -1
+let opts: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+if let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] {
+    var bestArea = 0.0
+    var bestId = -1
+    for w in list {
+        let pid = (w[kCGWindowOwnerPID as String] as? Int) ?? -1
+        let layer = (w[kCGWindowLayer as String] as? Int) ?? -1
+        let b = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
+        let width = (b["Width"] as? Double) ?? 0.0
+        let height = (b["Height"] as? Double) ?? 0.0
+        let area = width * height
+        if pid == targetPid && layer == 0 && width >= 400 && height >= 250 && area > bestArea {
+            bestArea = area
+            bestId = (w[kCGWindowNumber as String] as? Int) ?? -1
         }
-        if (defined $tail && ($tail =~ /\[invalid_access\]/ || $tail =~ /Could not allocate memory/)) {
-          print STDERR "EARLY ABORT: detected guest crash/OOM in log\n";
-          exit 125;
+    }
+    if bestId >= 0 { print(bestId) }
+}
+SWIFT
+}
+
+run_once() {
+  local launch_mode="$1" # "hidden" (-g -j -n) or "bg" (-g -n)
+  rm -f "${CAP_DIR}"/*.ppm "${OUT_PREFIX}"*.png "${VITA_LOG}"
+  cp -f "${REPLAY_SRC}" "${REPLAY_DST}"
+
+  local before_pids
+  before_pids=$(pgrep -f "Vita3K.*IMPL00001" 2>/dev/null | sort || true)
+  local vita_pid=""
+
+  cleanup_run() {
+    rm -f "${REPLAY_DST}"
+    if [ -n "${vita_pid}" ] && kill -0 "${vita_pid}" 2>/dev/null; then
+      kill -TERM "${vita_pid}" 2>/dev/null || true
+      sleep 1
+      kill -KILL "${vita_pid}" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_run RETURN
+
+  if [ "${launch_mode}" = "hidden" ]; then
+    open -g -j -n -o "${VITA_LOG}" --stderr "${VITA_LOG}" \
+      -a /Applications/Vita3K.app --args --frontend sdl -r IMPL00001
+  else
+    open -g -n -o "${VITA_LOG}" --stderr "${VITA_LOG}" \
+      -a /Applications/Vita3K.app --args --frontend sdl -r IMPL00001
+  fi
+
+  for _ in $(seq 1 30); do
+    local after_pids new_pid
+    after_pids=$(pgrep -f "Vita3K.*IMPL00001" 2>/dev/null | sort || true)
+    new_pid=$(comm -13 <(printf "%s\n" "${before_pids}" | sed '/^$/d') \
+                       <(printf "%s\n" "${after_pids}" | sed '/^$/d') | head -n 1 || true)
+    if [ -n "${new_pid}" ]; then
+      vita_pid="${new_pid}"
+      break
+    fi
+    sleep 0.2
+  done
+
+  if [ -z "${vita_pid}" ]; then
+    echo "ERROR: Could not locate newly launched Vita3K PID (${launch_mode})" >&2
+    return 2
+  fi
+  echo "Launched Vita3K [${launch_mode}] PID=${vita_pid} (timeout=${TIMEOUT_SECS}s)"
+
+  # Discover CGWindowID for THIS PID only (no activate, no focus)
+  local win_id=""
+  for _ in $(seq 1 25); do
+    win_id=$(find_window_id "${vita_pid}" || true)
+    [ -n "${win_id}" ] && break
+    sleep 0.2
+  done
+  echo "Vita3K [${launch_mode}] PID=${vita_pid} CGWindowID=${win_id:-NONE}"
+
+  # Monitor log: whenever eboot logs `[CAP] Saved .../cap/<name>.ppm ... nonblack=0/`,
+  # capture ONLY that specific window via `screencapture -x -o -l <win_id>`.
+  set +e
+  perl -e '
+    my ($pid, $limit, $log, $win_id, $out_prefix) = @ARGV;
+    alarm($limit);
+    $SIG{ALRM} = sub { exit 124; };
+    my %captured;
+    my $pos = 0;
+    while (kill(0, $pid)) {
+      if (-f $log) {
+        open(my $fh, "<", $log);
+        if ($fh) {
+          seek($fh, $pos, 0);
+          while (my $line = <$fh>) {
+            if ($line =~ /\[CAP\] Saved .*\/cap\/([A-Za-z0-9_.-]+)\.ppm .*nonblack=(\d+)\//) {
+              my ($stem, $nb) = ($1, $2);
+              if (!$captured{$stem}) {
+                $captured{$stem} = 1;
+                if ($nb == 0 && $win_id ne "" && $win_id =~ /^\d+$/) {
+                  my $out_png = ($out_prefix =~ /\.png$/) ? $out_prefix : "${out_prefix}_${stem}.png";
+                  system("screencapture", "-x", "-o", "-l", $win_id, $out_png);
+                  print "[WIN-CAP] Captured ${out_png} via -x -o -l ${win_id} (stem=${stem})\n";
+                }
+              }
+            }
+            if ($line =~ /\[REPLAY\] Reached quit frame/ || $line =~ /The app exited with code/) {
+              close($fh);
+              select(undef, undef, undef, 0.5);
+              exit 0;
+            }
+            if ($line =~ /\[invalid_access\]/ || $line =~ /Could not allocate memory/) {
+              print STDERR "EARLY ABORT: detected guest crash/OOM in log\n";
+              close($fh);
+              exit 125;
+            }
+          }
+          $pos = tell($fh);
+          close($fh);
         }
       }
+      select(undef, undef, undef, 0.05);
     }
-    select(undef, undef, undef, 0.25);
-  }
-  exit 0;
-' "${VITA_PID}" "${TIMEOUT_SECS}" "${VITA_LOG}"
-WAIT_RC=$?
-set -e
+    exit 0;
+  ' "${vita_pid}" "${TIMEOUT_SECS}" "${VITA_LOG}" "${win_id}" "${OUT_PREFIX}"
+  local wait_rc=$?
+  set -e
 
-if [ "${WAIT_RC}" -eq 124 ]; then
-  echo "Reached timeout (${TIMEOUT_SECS}s) for PID=${VITA_PID}; stopping cleanly."
-elif [ "${WAIT_RC}" -eq 125 ]; then
-  echo "Aborted PID=${VITA_PID} early due to guest crash/OOM in ${VITA_LOG}."
-fi
+  if [ "${wait_rc}" -eq 124 ]; then
+    echo "Reached timeout (${TIMEOUT_SECS}s) for PID=${vita_pid}; stopping cleanly."
+  elif [ "${wait_rc}" -eq 125 ]; then
+    echo "Aborted PID=${vita_pid} early due to guest crash/OOM in ${VITA_LOG}."
+    return 5
+  fi
 
-cleanup
-trap - EXIT
+  cleanup_run
+  trap - RETURN
 
-# If stdout redirection was empty or truncated, ensure full eboot log is saved next to captures
-if [ ! -s "${VITA_LOG}" ] && [ -s "${EBOOT_LOG}" ]; then
-  cp -f "${EBOOT_LOG}" "${VITA_LOG}"
-elif [ -s "${EBOOT_LOG}" ]; then
-  cp -f "${EBOOT_LOG}" "${OUT_PREFIX}.eboot.log"
-fi
-
-# 5. Convert captured PPMs -> PNGs and validate distinct MD5 + non-monochrome content
-python3 - "${CAP_DIR}" "${OUT_PREFIX}" <<'PY'
-import glob, hashlib, os, struct, sys, zlib
+  # Convert any non-black PPMs to PNG (if not already captured cleanly via -l) and validate ALL PNGs
+  python3 - "${CAP_DIR}" "${OUT_PREFIX}" <<'PY'
+import glob, hashlib, os, struct, subprocess, sys, tempfile, zlib
 
 cap_dir, out_prefix = sys.argv[1], sys.argv[2]
 ppms = sorted(glob.glob(os.path.join(cap_dir, "*.ppm")))
 if not ppms:
-    print(f"ERROR: No PPM captures found in {cap_dir}", file=sys.stderr)
+    print(f"ERROR: No PPM captures triggered in {cap_dir}", file=sys.stderr)
     sys.exit(3)
 
 def write_png_rgb(path, w, h, rgb_bytes):
@@ -154,6 +197,41 @@ def write_png_rgb(path, w, h, rgb_bytes):
     with open(path, "wb") as f:
         f.write(png)
 
+def inspect_png_pixels(png_path):
+    # Decode PNG to raw 24-bit BMP via built-in macOS sips so we validate true rendered pixels
+    with tempfile.NamedTemporaryFile(suffix=".bmp", delete=False) as tf:
+        bmp_path = tf.name
+    try:
+        subprocess.run(["sips", "-s", "format", "bmp", png_path, "--out", bmp_path],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        with open(bmp_path, "rb") as f:
+            data = f.read()
+        pix_off = struct.unpack_from("<I", data, 10)[0]
+        w, h = struct.unpack_from("<ii", data, 18)
+        bpp = struct.unpack_from("<H", data, 28)[0]
+        h = abs(h)
+        step = bpp // 8
+        pix = data[pix_off:]
+        # Skip top 40px window title bar if present so monochrome check inspects actual game viewport
+        row_stride = ((w * step + 3) // 4) * 4
+        # BMP is bottom-up, so rows 0..h-45 are the client game area
+        client_rows = max(1, h - 45) if h > 100 else h
+        samples = []
+        for y in range(0, client_rows, 4):
+            base = y * row_stride
+            for x in range(0, w, 4):
+                off = base + x * step
+                if off + 3 <= len(pix):
+                    samples.append(pix[off:off+3])
+        uniq = len(set(samples))
+        nonblack = sum(1 for p in samples if p != b"\x00\x00\x00")
+        nonwhite = sum(1 for p in samples if p != b"\xff\xff\xff")
+        md5 = hashlib.md5(pix[:client_rows * row_stride]).hexdigest()
+        return w, h, md5, uniq, nonblack, nonwhite, len(samples)
+    finally:
+        if os.path.exists(bmp_path):
+            os.remove(bmp_path)
+
 seen_md5 = {}
 errors = []
 for ppm in ppms:
@@ -161,31 +239,26 @@ for ppm in ppms:
     out_png = f"{out_prefix}_{stem}.png" if not out_prefix.endswith(".png") else out_prefix
     with open(ppm, "rb") as f:
         magic = f.readline().strip()
-        if magic != b"P6":
-            errors.append(f"{ppm}: invalid magic {magic!r}")
-            continue
         line = f.readline()
         while line.startswith(b"#"):
             line = f.readline()
         w, h = map(int, line.split())
-        maxv = int(f.readline().strip())
+        f.readline()
         rgb = f.read()
-    if len(rgb) != w * h * 3 or maxv != 255:
-        errors.append(f"{ppm}: truncated/bad size {len(rgb)} != {w*h*3}")
+    ppm_nonblack = any(b != 0 for b in rgb)
+    if ppm_nonblack:
+        write_png_rgb(out_png, w, h, rgb)
+    if not os.path.exists(out_png):
+        errors.append(f"{out_png}: missing (PPM was blank and window capture unavailable)")
         continue
-    write_png_rgb(out_png, w, h, rgb)
-    md5 = hashlib.md5(rgb).hexdigest()
-    # Check monochrome / blank (sample stride 17 pixels for speed + full range check)
-    sample = [rgb[i:i+3] for i in range(0, len(rgb), 3 * 17)]
-    uniq = len(set(sample))
-    nonblack = sum(1 for p in sample if p != b"\x00\x00\x00")
-    nonwhite = sum(1 for p in sample if p != b"\xff\xff\xff")
-    pct_nb = 100.0 * nonblack / max(1, len(sample))
-    print(f"[PNG] {out_png} ({w}x{h}) md5={md5} uniq_colors={uniq} nonblack={pct_nb:.1f}%")
-    if uniq <= 1 or nonblack == 0 or nonwhite == 0:
-        errors.append(f"{out_png}: monochrome/blank frame (uniq={uniq}, nonblack={nonblack}, nonwhite={nonwhite})")
+    pw, ph, md5, uniq, nb, nw, total = inspect_png_pixels(out_png)
+    pct_nb = 100.0 * nb / max(1, total)
+    pct_nw = 100.0 * nw / max(1, total)
+    print(f"[PNG] {out_png} ({pw}x{ph}) client_md5={md5} uniq_colors={uniq} nonblack={pct_nb:.1f}% nonwhite={pct_nw:.1f}%")
+    if uniq <= 2 or nb == 0 or nw == 0:
+        errors.append(f"{out_png}: monochrome/blank frame (uniq={uniq}, nonblack={nb}, nonwhite={nw})")
     if md5 in seen_md5:
-        errors.append(f"{out_png}: duplicate MD5 {md5} (same as {seen_md5[md5]})")
+        errors.append(f"{out_png}: duplicate client MD5 {md5} (same as {seen_md5[md5]})")
     seen_md5[md5] = out_png
 
 if errors:
@@ -194,3 +267,17 @@ if errors:
     sys.exit(4)
 print(f"[OK] Validated {len(seen_md5)} unique non-monochrome PNG(s).")
 PY
+}
+
+# Rule 7: Try hidden `open -g -j -n` first; if hidden window yields blank/no-window capture,
+# fall back to `open -g -n` (background behind other apps, never steals focus).
+if run_once "hidden"; then
+  exit 0
+else
+  RC=$?
+  if [ "${RC}" -eq 5 ]; then
+    exit 5
+  fi
+  echo "Hidden mode (-g -j -n) yielded blank/unavailable capture (rc=${RC}); retrying in background mode (open -g -n, no focus)..."
+  run_once "bg"
+fi

@@ -12,11 +12,11 @@ An Android → PS Vita loader port of **Implosion: Never Lose Hope** (Rayark, An
 |---|---:|---:|
 | **OS Free LPDDR (`sys_lpddr`)** | `25 MB` | **`77 MB`** (+52 MB, 3.1×) |
 | **OS Free CDRAM (`sys_cdram`)** | `4 MB` | **`48 MB`** (+44 MB, 12×) |
-| **Newlib Heap Reservation / Peak Used** | `264 MB` | `224 MB` / **`98 MB` (Menu), `155 MB` (Ch 1-1)** |
-| **Texture VRAM Saved (`>512px` downscale)** | `0 KB` | **`211,102 KB` (~206.2 MB)** across 66 textures |
-| **Main Menu Boot (Google Play Games)** | 8s timeout dialog + manual `CANCEL` | **Instant offline `SIGN_IN_REQUIRED` (~20s, 0 timeout)** |
-| **Chapter 1-1 (`L01S01.unity`) FPS** | 46–59 FPS | **53.1–57.8 FPS** (`42/42` shaders, `21/21` programs, 0 errors) |
-| **Audio (`FMOD` → `sceAudioOut`)** | `24 kHz` stereo S16LE, live PCM | **`24 kHz` stereo S16LE, `nonzero=1620/2500`, `peak=14127`, `rc=0`** |
+| **Newlib Heap Reservation / Peak Used** | `264 MB` | `224 MB` / **`98 MB` (Menu), `160 MB` (Ch 1-1)** |
+| **Texture VRAM Saved (`>512px` downscale)** | `0 KB` | **`206,512 KB` (~201.7 MB)** across 63 textures (FBO `RenderTexture` preserved at 1× `960×544`) |
+| **Main Menu Boot (Google Play Games)** | 8s timeout dialog + manual `CANCEL` | **Instant offline `SIGN_IN_REQUIRED` (~18s, 0 timeout)** |
+| **Chapter 1-1 (`L01S01.unity`) FPS** | 46–59 FPS | **52.1–57.6 FPS** (`42/42` shaders, `21/21` programs, 0 errors) |
+| **Audio (`FMOD` → `sceAudioOut`)** | `24 kHz` stereo S16LE, live PCM | **`24 kHz` stereo S16LE, `nonzero=1630/2500`, `peak=23149`, `rc=0`** |
 | **Guest Crashes / `invalid_access` / OOM** | Shadow-pass `active_write_fb->tex` NULL faults | **0 crashes, 0 `invalid_access`, 0 OOM** |
 
 ---
@@ -102,7 +102,7 @@ cmake --build build_vita -j8
 ```
 
 ### Headless Test Harness (Test Builds Only)
-Test builds compiled with `-DIMPL_TEST_HARNESS=ON` (isolated in `build_vita_test/`) enable `ux0:data/implosion/replay.txt` input scripting and in-eboot `glReadPixels` → PPM framebuffer capture (`ux0:data/implosion/cap/*.ppm`), driven by `tools/vita3k_capture.sh`, `tools/vita3k_interactive.sh`, and `tools/vita3k_play_ch1.sh` using background-only hidden Vita3K (`open -g -j -n`). Release builds (`build_vita/`, `IMPL_TEST_HARNESS=OFF`) compile out all test harness code.
+Test builds compiled with `-DIMPL_TEST_HARNESS=ON` (isolated in `build_vita_test/`) enable `ux0:data/implosion/replay.txt` input scripting and in-eboot `glReadPixels` → PPM framebuffer capture (`ux0:data/implosion/cap/*.ppm`, with background window-only `screencapture -x -o -l <CGWindowID>` fallback on macOS Vita3K MoltenVK), driven by `tools/vita3k_capture.sh`, `tools/vita3k_interactive.sh`, and `tools/vita3k_play_ch1.sh` using background-only hidden Vita3K (`open -g -j -n`). Release builds (`build_vita/`, `IMPL_TEST_HARNESS=OFF`) compile out all test harness code.
 
 ---
 

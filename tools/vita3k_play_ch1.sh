@@ -15,51 +15,47 @@ cat > "${TMP_REPLAY}" <<'EOF'
 # Fallback cancel if Google Play timeout flyout ever appears (should NOT happen with M5 GPG stub)
 touch T+30 T+36 389 307
 
-# 1. Capture instant Main Menu (no Google Play timeout dialog)
-cap M+50 menu_notimeout
+# 1. Capture instant Main Menu (no Google Play timeout dialog; M+90 ensures full fade-in & window resize)
+cap M+90 menu_notimeout
 
 # 2. Tap CAMPAIGN at (480, 380) in 960x544 screen coords
-touch M+65 M+72 480 380
+touch M+110 M+118 480 380
 
-# 3. Wait ~18s (1080 frames at 60fps, fewer during loading) -> capture Chapter 1-1 intro radio
-cap M+420 intro
+# 3. Wait for Chapter 1-1 fade-in & radio dialogue portrait -> capture intro
+cap M+605 intro
 
-# 4. Skip intro radio dialogue lines with CROSS presses
-btn M+440 M+446 CROSS
-btn M+470 M+476 CROSS
-btn M+500 M+506 CROSS
-btn M+530 M+536 CROSS
-btn M+560 M+566 CROSS
-btn M+590 M+596 CROSS
-btn M+620 M+626 CROSS
-btn M+650 M+656 CROSS
-btn M+680 M+686 CROSS
-btn M+710 M+716 CROSS
-btn M+740 M+746 CROSS
-btn M+770 M+776 CROSS
-btn M+800 M+806 CROSS
-btn M+830 M+836 CROSS
-btn M+860 M+866 CROSS
+# 4. Skip the 12 intro radio dialogue lines with CROSS presses (stop before extra press opens Pause)
+btn M+630 M+636 CROSS
+btn M+660 M+666 CROSS
+btn M+690 M+696 CROSS
+btn M+720 M+726 CROSS
+btn M+750 M+756 CROSS
+btn M+780 M+786 CROSS
+btn M+810 M+816 CROSS
+btn M+840 M+846 CROSS
+btn M+870 M+876 CROSS
+btn M+900 M+906 CROSS
+btn M+930 M+936 CROSS
+btn M+960 M+966 CROSS
 
-# 5. Capture movement tutorial popup, then dismiss CONFIRM (778, 424) + CROSS
-cap M+920 tutorial
-touch M+940 M+948 778 424
-btn M+970 M+976 CROSS
+# 5. Capture movement tutorial popup, then dismiss CONFIRM (EventSystem target=button_ok -> CROSS)
+cap M+1030 tutorial
+btn M+1055 M+1063 CROSS
+touch M+1075 M+1083 810 465
 
 # 6. Capture live 3D Chapter 1-1 HUD (1P JAKE LV 1 + Warmech Avalon)
-cap M+1040 hud
+cap M+1130 hud
 
-# 7. Move Avalon diagonally (UP+RIGHT D-Pad + analog stick) and perform melee combo (SQUARE/CROSS)
-btn M+1060 M+1115 UP+RIGHT
-stick M+1060 M+1115 240 20 128 128
-btn M+1125 M+1131 SQUARE
-btn M+1140 M+1146 SQUARE
-btn M+1155 M+1161 SQUARE
-btn M+1170 M+1176 CROSS
+# 7. Move Avalon diagonally (UP+RIGHT D-Pad + analog stick) and perform melee combo (SQUARE)
+btn M+1150 M+1235 UP+RIGHT
+stick M+1150 M+1235 240 20 128 128
+btn M+1245 M+1253 SQUARE
+btn M+1260 M+1268 SQUARE
+btn M+1275 M+1283 SQUARE
 
-# 8. Capture post-movement / combat 3D frame and exit cleanly
-cap M+1190 combat
-quit M+1200
+# 8. Capture post-movement / combat 3D frame and exit cleanly (leave 50 frames for window capture)
+cap M+1280 combat
+quit M+1330
 EOF
 
 ./tools/vita3k_bg_run.sh "${TMP_REPLAY}" "${OUT_PREFIX}" 140

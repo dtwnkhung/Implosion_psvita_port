@@ -550,9 +550,11 @@ static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintpt
 
 #define MAX_TRACKED_TEX 4096
 #define MAX_TEX_DIM_CAP 512
-static GLenum  g_tex_swizzle[MAX_TRACKED_TEX][4];
-static uint8_t g_tex_downscaled[MAX_TRACKED_TEX];
-static GLuint  g_bound_tex_2d = 0;
+static GLenum   g_tex_swizzle[MAX_TRACKED_TEX][4];
+static uint8_t  g_tex_downscaled[MAX_TRACKED_TEX];
+static uint16_t g_tex_orig_w[MAX_TRACKED_TEX];
+static uint16_t g_tex_orig_h[MAX_TRACKED_TEX];
+static GLuint   g_bound_tex_2d = 0;
 static uint32_t g_tex_downscaled_cnt = 0;
 static uint64_t g_tex_bytes_saved = 0;
 static uint32_t g_comp_tex_cnt = 0;
@@ -855,8 +857,10 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         }
         return;
     }
-    // Cap large static uncompressed color 2D textures (>512px) to reduce VRAM/CDRAM pressure
+    // Cap large static uncompressed color 2D textures (>512px) to reduce VRAM/CDRAM pressure.
+    // Never downscale screen-sized RenderTextures (960x544) or any texture later attached to an FBO.
     if (target == GL_TEXTURE_2D && is_downscalable_color_ifmt(internalformat) &&
+        !(width == 960 && height == 544) &&
         (width > MAX_TEX_DIM_CAP || height > MAX_TEX_DIM_CAP)) {
         int shift = 1;
         while (((width >> shift) > MAX_TEX_DIM_CAP || (height >> shift) > MAX_TEX_DIM_CAP) && shift < 3) {
@@ -864,7 +868,11 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         }
         GLsizei nw = width >> shift; if (nw < 1) nw = 1;
         GLsizei nh = height >> shift; if (nh < 1) nh = 1;
-        if (g_bound_tex_2d < MAX_TRACKED_TEX) g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
+        if (g_bound_tex_2d < MAX_TRACKED_TEX) {
+            g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
+            g_tex_orig_w[g_bound_tex_2d] = (uint16_t)width;
+            g_tex_orig_h[g_bound_tex_2d] = (uint16_t)height;
+        }
         g_tex_downscaled_cnt++;
         // Account for full mip chain savings vs single downscaled level 0
         uint64_t orig_bytes = (uint64_t)width * (uint64_t)height * 4ULL * (levels > 1 ? 4ULL : 3ULL) / 3ULL;
@@ -961,6 +969,19 @@ static void gl_shim_FramebufferTexture2D(GLenum target, GLenum att, GLenum texta
         // Keep dummy color tex bound rather than setting active_write_fb->tex = NULL on depth-only FBOs
         ensure_dummy_color_attachment(target);
         return;
+    }
+    // If a RenderTexture was downscaled in glTexStorage2D before being bound as an FBO color target,
+    // restore its exact original resolution so camera viewports and post-process passes match 1:1.
+    if (att == GL_COLOR_ATTACHMENT0 && tex > 0 && tex < MAX_TRACKED_TEX &&
+        g_tex_downscaled[tex] > 0 && g_tex_orig_w[tex] > 0 && g_tex_orig_h[tex] > 0) {
+        GLsizei ow = (GLsizei)g_tex_orig_w[tex];
+        GLsizei oh = (GLsizei)g_tex_orig_h[tex];
+        GLuint prev_tex = g_bound_tex_2d;
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glBindTexture(GL_TEXTURE_2D, prev_tex);
+        g_tex_downscaled[tex] = 0;
+        LOGI("[MEM-TEX] Restored FBO RenderTexture tex=%u to full %dx%d", tex, (int)ow, (int)oh);
     }
     glFramebufferTexture2D(target, att, textarget, tex, level);
 }
