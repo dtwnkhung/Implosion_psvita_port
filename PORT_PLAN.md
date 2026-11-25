@@ -50,3 +50,31 @@ Cài: `npm install --global rea-agents` (Node 22.23.4+/24.22.1+), hoặc `npx re
 - `rea inspect-artifact` / `extract-artifact` cho UnityFS AssetBundle trong OBB (kiểm định dạng, shader GLES trong bundle).
 - `rea analyze <abs>/libil2cpp.so --provider ghidra --json --evidence_output analysis/rea/...` → pseudocode hàm cần hook (dùng Ghidra cục bộ đã có). Lưu evidence vào `analysis/rea/` làm bằng chứng cho mỗi mục trong PATCHES.md.
 - Dùng song song Il2CppDumper; đối chiếu chéo khi lệch.
+
+## 7. M6 – Hoàn thiện trên máy PS Vita thật (feedback người dùng 2026-11-25, sau 5 phút chơi máy thật)
+Nguyên tắc M6: **chỉ máy thật mới là bằng chứng**. Vita3K chỉ dùng để kiểm hồi quy nhanh. Mỗi lô sửa: build release → khi thẻ nhớ Vita mount ở `/Volumes/VITA` (USB VitaShell) thì chép `build_vita/implosion_vita.self` → `/Volumes/VITA/app/IMPL00001/eboot.bin` (và `sce_sys/` nếu đổi LiveArea), ghi vào `analysis/hw_test_queue.md` cần người dùng thử gì, rồi DỪNG chờ. Khi người dùng cắm lại USB: chép `ux0:data/implosion/boot.log` + `ux0:data/psp2core-*.psp2dmp` về `analysis/hw_run_N/`, phân tích (vita-parse-core với ELF `build_vita/implosion_vita`). Chỉ được ghi vào `app/IMPL00001/` và `data/implosion/` trên thẻ; không xoá/sửa gì khác; không ghi khi không mount.
+
+### H1 – Icon/LiveArea (dễ)
+`sce_sys/icon0.png` 128×128, `sce_sys/pic0.png` 960×544, `sce_sys/livearea/contents/bg.png` 840×500, `startup.png` 280×158, `template.xml` chuẩn. Lấy từ `res/mipmap-xxxhdpi-v4/app_icon.png` + `res/drawable*/app_logo.png` trong APK (KHÔNG commit ảnh gốc của game nếu không cần — sinh bằng script `tools/make_livearea.py` từ APK tại thời điểm build, xuất vào `build_vita/`). PNG phải 8-bit indexed (pngquant) nếu không bubble lỗi. param.sfo: TITLE "Implosion", STITLE ngắn.
+
+### H2 – Shader loading lâu + màn đen (vừa)
+- Đo trên máy thật: số shader compile lần đầu, ms mỗi lần (log `[SHADER]`), tổng thời gian tới frame menu đầu.
+- Màn chờ: trước khi gọi Unity init, loader vẽ splash (logo từ APK) + dòng trạng thái ("Đang chuẩn bị shader N/M…") bằng vitaGL; trong lúc Unity compile shader (hook ở lớp shim `glCompileShader`/`glLinkProgram`), cứ mỗi ~250 ms vẽ lại overlay tiến độ lên backbuffer hiện tại và `vglSwapBuffers` — chỉ trên render thread, không đổi state GL của Unity (lưu/khôi phục).
+- Rút ngắn: (a) shader cache `ux0:data/implosion/shader_cache/` phải được dùng đúng ở lần 2 (xác minh hit-rate); (b) cân nhắc phát hành kèm cache đã sinh trên máy thật (copy từ thẻ người dùng sau khi chơi), ghi rõ trong README; (c) gom/giảm biến thể shader nếu có thể ở lớp shim.
+
+### H3 – Menu đen (vừa–khó)
+Nguyên nhân: nền menu là video `assets/movie/titlescreen.mp4` (OBB) phát qua plugin EasyMovieTexture/`libBlueDoveMediaRender.so`, hiện bị stub. Cùng lỗi làm mất mọi cutscene (`assets/movie/<lang>/*.mp4`, credits, trailer).
+- Ưu tiên: hiện thực plugin video bằng **sceAvPlayer** (giải mã H.264 phần cứng) → cập nhật GL texture mà plugin trả về cho Unity (đọc kỹ API JNI/native của EasyMovieTexture mà game gọi; ghi PATCHES.md nếu cần hook). Kiểm profile/độ phân giải mp4 (ffprobe); nếu vượt khả năng AvPlayer thì chuyển mã bản Vita (≤960×544, H.264 baseline/main) lưu ở `ux0:data/implosion/movie_vita/` + redirect đường dẫn ở lớp I/O, script chuyển mã trong `tools/`.
+- Phương án dự phòng (người dùng chấp nhận): ảnh nền tĩnh trích từ frame của titlescreen.mp4, tối ưu 960×544.
+
+### H4 – Hiệu năng không ổn định trên máy thật (khó → gemini-4-neon-xhigh nếu cần)
+- Bật `[PERF]` trong build release (mỗi 2 s: fps, ms CPU main/render, draws, shader compile trong khung, RAM/CDRAM, GC) ghi boot.log; thêm overlay FPS bật/tắt bằng tổ hợp L+R+SELECT.
+- Profiling trên máy thật để biết nút thắt: compile shader trong gameplay (stutter), GC/IL2CPP, draw call, fill-rate, texture upload.
+- Hướng tối ưu (đo trước/sau, máy thật): render nội bộ ~85% (816×462) + upscale; vitaGL speedhack an toàn; giảm Unity QualitySettings qua cơ chế có sẵn của game (không bịa logic); clocks 444/222/222/166 đã đặt; tránh glReadPixels/finish thừa; giảm texture lớn.
+- Mục tiêu: gameplay ≥30 FPS ổn định (ưu tiên khóa 30 nếu 60 không ổn), không tụt dưới 25.
+
+### H5 – Mapping nút sai: ×/○/□/△/SELECT/START đều mở menu (vừa)
+- Tìm nguyên nhân gốc: kiểm tra các getter KeyEvent Unity gọi (getKeyCode, getSource, getDeviceId, getScanCode, getMetaState, getRepeatCount, getUnicodeChar, InputDevice.getDevice/getSources/getName...) — có thể Unity nhận mọi phím thành cùng một mã (ví dụ BACK/MENU) do `fjni_cur_this` sai hoặc thiếu getter. Log từng KeyEvent trên máy thật.
+- Xác định sơ đồ nút gốc của game cho tay cầm Android (đọc từ metadata IL2CPP / input settings của game) và map Vita theo đúng: × xác nhận/tấn công, ○ quay lại/né, START menu, v.v. Ghi bảng map vào README.
+
+Thứ tự đề xuất: H5 → H1 → H3 → H2 → H4. Mỗi mục: commit riêng, cập nhật BUGS.md (FIXED chỉ khi người dùng xác nhận trên máy thật hoặc log máy thật chứng minh).

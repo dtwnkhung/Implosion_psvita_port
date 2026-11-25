@@ -22,3 +22,10 @@
     - Log [analysis/verify/m5_release_boot.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m5_release_boot.log) (0 `[REPLAY]`, instant `[GPG] SIGN_IN_REQUIRED=4`): `[PERF] swap=360 fps=60.4 shaders=8 progs=4 draws=735 sys_lpddr=77MB sys_cdram=48MB heap_used=98MB heap_free=23MB tex_ds=37(107952KB_saved) comp_tex=1(512KB)`.
   - **Chapter 1-1 (`L01S01.unity`, cùng pipeline render/bộ nhớ/âm thanh)**:
     - Log [analysis/verify/m5_final.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m5_final.log): `[PERF] swap=600..1440 fps=51.6–56.8 shaders=42 progs=21 draws=140838 sys_lpddr=77MB sys_cdram=48MB heap_used=162MB heap_free=11MB tex_ds=63(206512KB_saved) comp_tex=1(512KB)` (0 crash, 0 `invalid_access`, 0 OOM).
+
+## M6 – Feedback máy thật (2026-11-25)
+- **H1 – Thiếu icon/LiveArea**: OPEN
+- **H2 – Shader load lâu, màn đen không có tiến độ**: OPEN
+- **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: OPEN
+- **H4 – FPS tụt mạnh trong gameplay trên máy thật**: OPEN
+- **H5 – ×/○/□/△/SELECT/START đều mở menu**: OPEN
