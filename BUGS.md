@@ -24,7 +24,7 @@
     - Log [analysis/verify/m5_final.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m5_final.log): `[PERF] swap=600..1440 fps=51.6–56.8 shaders=42 progs=21 draws=140838 sys_lpddr=77MB sys_cdram=48MB heap_used=162MB heap_free=11MB tex_ds=63(206512KB_saved) comp_tex=1(512KB)` (0 crash, 0 `invalid_access`, 0 OOM).
 
 ## M6 – Feedback máy thật (2026-11-25)
-- **H1 – Thiếu icon/LiveArea**: OPEN
+- **H1 – Thiếu icon/LiveArea**: **PENDING_HW_TEST** (đã tạo script `tools/make_livearea.py` sinh đầy đủ `sce_sys/icon0.png` 128×128, `pic0.png` 960×544, `livearea/contents/bg.png` 840×500, `startup.png` 280×158 dạng PNG 8-bit indexed colormap + `template.xml` vào `build_vita/sce_sys/` lúc build, đóng gói tự động vào `implosion_vita.vpk` với `TITLE`/`STITLE="Implosion"`; chờ xác nhận hiển thị bubble & LiveArea trên máy PS Vita thật)
 - **H2 – Shader load lâu, màn đen không có tiến độ**: OPEN
 - **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: OPEN
 - **H4 – FPS tụt mạnh trong gameplay trên máy thật**: OPEN
