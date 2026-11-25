@@ -23,19 +23,21 @@ An Android → PS Vita loader port of **Implosion: Never Lose Hope** (Rayark, An
 
 ## Controls
 
-Full PS Vita hardware controls and front touchscreen are mapped into Unity's native Android `InputDevice` (`"PS Vita Controller"`, 6 axes) / `KeyEvent` / `MotionEvent` pipeline:
+Full PS Vita hardware controls and front touchscreen are mapped into Unity's native Android `InputDevice` (`"PS Vita Controller"`, 8 axes matching Implosion's `SHIELD 1P` profile) / `KeyEvent` / `MotionEvent` pipeline:
 
-| PS Vita Input | Android Mapping | In-Game Action |
+| PS Vita Input | Android Mapping (`SHIELD 1P`) | In-Game Action |
 |---|---|---|
-| **Left Stick** | `AXIS_X`, `AXIS_Y` | Move Warmech |
-| **Right Stick** | `AXIS_Z`, `AXIS_RZ` | Aim ranged weapon |
-| **D-Pad** | `DPAD_UP/DOWN/LEFT/RIGHT` + `AXIS_HAT_X/Y` | Menu navigation / movement |
-| **Cross (`×`)** | `KEYCODE_BUTTON_A` | Confirm / Advance dialogue / Attack |
-| **Circle (`○`)** | `KEYCODE_BUTTON_B` | Cancel / Dodge |
-| **Square (`□`)** | `KEYCODE_BUTTON_X` | Melee combo |
-| **Triangle (`△`)** | `KEYCODE_BUTTON_Y` | Secondary / Special |
-| **L / R** | `KEYCODE_BUTTON_L1` / `R1` | Dash / Skill modifiers |
-| **START / SELECT** | `KEYCODE_BUTTON_START` / `SELECT` | Pause / Menu |
+| **Left Stick** | `AXIS_X`, `AXIS_Y` (Unity axes `0, 1`) | Move Warmech |
+| **Right Stick** | `AXIS_RX`, `AXIS_RY` (Unity axes `2, 3`) | Aim & fire ranged weapon |
+| **D-Pad** | `AXIS_HAT_X/Y` (axes `4, 5`) + `DPAD_*` | Move / Menu navigation |
+| **Square (`□`)** | `KEYCODE_BUTTON_X` (`joystick 1 button 2`) | Melee attack / `R + □` Skill 3 |
+| **Cross (`×`)** | `KEYCODE_BUTTON_A` (`joystick 1 button 0`) | Dash / Dodge (gameplay) · Confirm (UI) |
+| **Circle (`○`)** | `KEYCODE_BUTTON_B` (`joystick 1 button 1`) | Cancel / Back (UI) · `R + ○` Skill 1 |
+| **Triangle (`△`)** | `KEYCODE_BUTTON_Y` (`joystick 1 button 3`) | `R + △` Skill 2 / UI `Y` |
+| **L** | `KEYCODE_BUTTON_L1` (`joystick 1 button 4`) | Previous UI tab |
+| **R** | `KEYCODE_BUTTON_R1` (`joystick 1 button 5`) | Hold for ARK Skills (`R + ○/△/□`) · Next UI tab |
+| **START** | `KEYCODE_BUTTON_START` (`joystick 1 button 10`) | Pause menu |
+| **SELECT** | `KEYCODE_BUTTON_SELECT` (`joystick 1 button 11`) | Back / Pause menu |
 | **Front Touchscreen** | Multi-touch `MotionEvent` (up to 4 pointers, 960×544) | Full touch UI & virtual controls |
 
 ---

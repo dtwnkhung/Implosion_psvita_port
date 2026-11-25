@@ -29,11 +29,17 @@
 #define AXIS_X        0
 #define AXIS_Y        1
 #define AXIS_Z        11
+#define AXIS_RX       12
+#define AXIS_RY       13
 #define AXIS_RZ       14
 #define AXIS_HAT_X    15
 #define AXIS_HAT_Y    16
+#define AXIS_LTRIGGER 17
+#define AXIS_RTRIGGER 18
 
-// Android KeyCodes
+// Android KeyCodes (Unity 2018.4 range table @ libunity 0xd38650 maps these directly
+// to Implosion's "SHIELD 1P" InputManager profile: A=btn0, B=btn1, X=btn2, Y=btn3,
+// L1=btn4, R1=btn5, Start=btn10, Back/Select=btn11)
 #define AKEYCODE_DPAD_UP       19
 #define AKEYCODE_DPAD_DOWN     20
 #define AKEYCODE_DPAD_LEFT     21
@@ -51,12 +57,15 @@ static int g_obj_input_device = 0x5001;
 static int g_obj_mr_list      = 0x5002;
 static int g_obj_mr_iter      = 0x5003;
 
-#define NUM_MOTION_RANGES 6
+// Unity 2018.4 axis_std (@ libunity 0xd38618) maps:
+//   axis 0=AXIS_X, 1=AXIS_Y, 2=AXIS_RX, 3=AXIS_RY, 4=AXIS_HAT_X, 5=AXIS_HAT_Y, 6=AXIS_LTRIGGER, 7=AXIS_RTRIGGER
+// which matches Implosion's SHIELD 1P axes 0..7 1:1.
+#define NUM_MOTION_RANGES 8
 static const int g_mr_axes[NUM_MOTION_RANGES] = {
-    AXIS_X, AXIS_Y, AXIS_Z, AXIS_RZ, AXIS_HAT_X, AXIS_HAT_Y
+    AXIS_X, AXIS_Y, AXIS_RX, AXIS_RY, AXIS_HAT_X, AXIS_HAT_Y, AXIS_LTRIGGER, AXIS_RTRIGGER
 };
 static int g_obj_mr_items[NUM_MOTION_RANGES] = {
-    0x5100, 0x5101, 0x5102, 0x5103, 0x5104, 0x5105
+    0x5100, 0x5101, 0x5102, 0x5103, 0x5104, 0x5105, 0x5106, 0x5107
 };
 static int g_mr_iter_pos = 0;
 
@@ -77,7 +86,7 @@ typedef struct {
     int64_t time_ms;
     int ptr_cnt;
     TouchPointer ptrs[MAX_POINTERS];
-    float axes[20];
+    float axes[24];
 } VitaMotionEvent;
 
 typedef struct {
@@ -149,16 +158,39 @@ static float norm_stick(uint8_t raw) {
     return v;
 }
 
+static const char *keycode_label(int keycode) {
+    switch (keycode) {
+        case AKEYCODE_BUTTON_A:      return "CROSS->A(btn0)";
+        case AKEYCODE_BUTTON_B:      return "CIRCLE->B(btn1)";
+        case AKEYCODE_BUTTON_X:      return "SQUARE->X(btn2)";
+        case AKEYCODE_BUTTON_Y:      return "TRIANGLE->Y(btn3)";
+        case AKEYCODE_BUTTON_L1:     return "L->L1(btn4)";
+        case AKEYCODE_BUTTON_R1:     return "R->R1(btn5)";
+        case AKEYCODE_BUTTON_START:  return "START->Start(btn10)";
+        case AKEYCODE_BUTTON_SELECT: return "SELECT->Back(btn11)";
+        case AKEYCODE_DPAD_UP:       return "DPAD_UP";
+        case AKEYCODE_DPAD_DOWN:     return "DPAD_DOWN";
+        case AKEYCODE_DPAD_LEFT:     return "DPAD_LEFT";
+        case AKEYCODE_DPAD_RIGHT:    return "DPAD_RIGHT";
+        default:                     return "KEY";
+    }
+}
+
 static void dispatch_key(inject_event_fn fn, jobject player, int keycode, int action) {
     VitaKeyEvent *ke = alloc_ke();
     ke->action = action;
     ke->keycode = keycode;
-    ke->source = AINPUT_SOURCE_GAMEPAD;
+    ke->source = (keycode >= AKEYCODE_DPAD_UP && keycode <= AKEYCODE_DPAD_RIGHT)
+        ? (AINPUT_SOURCE_DPAD | AINPUT_SOURCE_GAMEPAD)
+        : AINPUT_SOURCE_GAMEPAD;
     ke->device_id = 1;
     ke->time_ms = now_ms();
     static int key_logs = 0;
-    if (++key_logs <= 20) {
-        LOGI("[INPUT] KeyEvent action=%d keycode=%d", action, keycode);
+    if (++key_logs <= 80) {
+        LOGI("[INPUT] KeyEvent %s %s keycode=%d src=0x%x",
+             keycode_label(keycode),
+             (action == AKEY_EVENT_ACTION_DOWN) ? "DOWN" : "UP",
+             keycode, ke->source);
     }
     fn(&jni, player, (jobject)ke);
 }
@@ -237,10 +269,12 @@ void input_vita_poll_and_inject(jobject unity_player) {
             VitaMotionEvent *me = alloc_me();
             me->axes[AXIS_X] = axes[0];
             me->axes[AXIS_Y] = axes[1];
-            me->axes[AXIS_Z] = axes[2];
-            me->axes[AXIS_RZ] = axes[3];
+            me->axes[AXIS_RX] = axes[2];
+            me->axes[AXIS_RY] = axes[3];
             me->axes[AXIS_HAT_X] = axes[4];
             me->axes[AXIS_HAT_Y] = axes[5];
+            me->axes[AXIS_LTRIGGER] = 0.0f;
+            me->axes[AXIS_RTRIGGER] = 0.0f;
             me->action = AMOTION_EVENT_ACTION_MOVE;
             me->source = AINPUT_SOURCE_JOYSTICK;
             me->device_id = 1;
@@ -368,7 +402,10 @@ int input_vita_range_get_axis(jobject range_obj) {
     return 0;
 }
 int   input_vita_range_get_source(jobject range_obj) { (void)range_obj; return AINPUT_SOURCE_JOYSTICK; }
-float input_vita_range_get_min(jobject range_obj)    { (void)range_obj; return -1.0f; }
+float input_vita_range_get_min(jobject range_obj) {
+    int ax = input_vita_range_get_axis(range_obj);
+    return (ax == AXIS_LTRIGGER || ax == AXIS_RTRIGGER) ? 0.0f : -1.0f;
+}
 float input_vita_range_get_max(jobject range_obj)    { (void)range_obj; return 1.0f; }
 float input_vita_range_get_flat(jobject range_obj)   { (void)range_obj; return 0.15f; }
 float input_vita_range_get_fuzz(jobject range_obj)   { (void)range_obj; return 0.01f; }
@@ -404,7 +441,7 @@ float   input_vita_me_get_axis_value(jobject me_obj, int axis, int ptr_idx) {
         if (axis == AXIS_Y) return input_vita_me_get_y(me_obj, ptr_idx);
         return 0.0f;
     }
-    if (axis >= 0 && axis < 20) return e->axes[axis];
+    if (axis >= 0 && axis < 24) return e->axes[axis];
     return 0.0f;
 }
 

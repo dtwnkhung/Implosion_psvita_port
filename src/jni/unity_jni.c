@@ -253,6 +253,13 @@ static jobject m_getInputDevice(jmethodID id, va_list args) {
     jint dev_id = va_arg(args, jint);
     return (dev_id == 1) ? input_vita_get_device_obj() : NULL;
 }
+static jobject m_ie_getDevice(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    int dev_id = input_vita_is_key_event(fjni_cur_this)
+        ? input_vita_ke_get_device_id(fjni_cur_this)
+        : input_vita_me_get_device_id(fjni_cur_this);
+    return (dev_id == 1) ? input_vita_get_device_obj() : NULL;
+}
 static jobject m_getMotionRanges(jmethodID id, va_list args) {
     (void)id; (void)args;
     return input_vita_get_motion_range_list_obj();
@@ -291,7 +298,10 @@ static jfloat m_mr_getMin(jmethodID id, va_list args) { (void)id; (void)args; re
 static jfloat m_mr_getMax(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_max(fjni_cur_this); }
 static jfloat m_mr_getFlat(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_flat(fjni_cur_this); }
 static jfloat m_mr_getFuzz(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_fuzz(fjni_cur_this); }
-static jfloat m_mr_getRange(jmethodID id, va_list args) { (void)id; (void)args; return 2.0f; }
+static jfloat m_mr_getRange(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return input_vita_range_get_max(fjni_cur_this) - input_vita_range_get_min(fjni_cur_this);
+}
 
 // MotionEvent / KeyEvent JNI getters
 static jobject m_me_obtain(jmethodID id, va_list args) {
@@ -987,6 +997,7 @@ enum {
     MID_prefs_clear,
     MID_getInputDeviceIds,
     MID_getDevice,
+    MID_ie_getDevice,
     MID_getInputDevice,
     MID_getSources,
     MID_getMotionRanges,
@@ -1169,7 +1180,7 @@ NameToMethodID nameToMethodId[] = {
     { MID_getLong, "getLong", METHOD_TYPE_LONG },
     { MID_getString, "getString", METHOD_TYPE_OBJECT },
     { MID_nopVoid, "setClipboardText", METHOD_TYPE_VOID },
-    { MID_retZeroInt, "getOrientation", METHOD_TYPE_INT },
+    { MID_getRotation, "getOrientation", METHOD_TYPE_INT },
     { MID_hasSystemFeature, "hasSystemFeature", METHOD_TYPE_BOOLEAN },
     { MID_retFalse, "isFinishing", METHOD_TYPE_BOOLEAN },
     { MID_sb_init, "java/lang/StringBuilder/<init>", METHOD_TYPE_OBJECT },
@@ -1272,6 +1283,7 @@ NameToMethodID nameToMethodId[] = {
     { MID_prefs_clear, "clear", METHOD_TYPE_OBJECT },
     { MID_getInputDeviceIds, "getInputDeviceIds", METHOD_TYPE_OBJECT },
     { MID_getDevice, "getDevice", METHOD_TYPE_OBJECT },
+    { MID_ie_getDevice, "ie_getDevice", METHOD_TYPE_OBJECT },
     { MID_getInputDevice, "getInputDevice", METHOD_TYPE_OBJECT },
     { MID_getSources, "getSources", METHOD_TYPE_INT },
     { MID_getMotionRanges, "getMotionRanges", METHOD_TYPE_OBJECT },
@@ -1385,7 +1397,7 @@ MethodsInt methodsInt[] = {
     { MID_getNetworkConnectivity, m_ret0_int },
     { MID_getSplashMode, m_ret0_int },
     { MID_getInt, m_prefs_getInt },
-    { MID_retZeroInt, m_ret1_int },
+    { MID_retZeroInt, m_ret0_int },
     { MID_string_length, m_string_length },
     { MID_getDisplayId, m_ret0_int },
     { MID_checkCallingOrSelfPermission, m_ret0_int },
@@ -1499,6 +1511,7 @@ MethodsObject methodsObject[] = {
     { MID_getDeviceIds, m_getDeviceIds },
     { MID_getInputDeviceIds, m_getDeviceIds },
     { MID_getDevice, m_getInputDevice },
+    { MID_ie_getDevice, m_ie_getDevice },
     { MID_getInputDevice, m_getInputDevice },
     { MID_getMotionRanges, m_getMotionRanges },
     { MID_getMotionRange, m_getMotionRange },
@@ -2031,6 +2044,9 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
         return (jmethodID)(intptr_t)MID_nopVoid;
     }
     if (name && sig) {
+        if (strcmp(name, "getDevice") == 0 && strcmp(sig, "()Landroid/view/InputDevice;") == 0) {
+            return (jmethodID)(intptr_t)MID_ie_getDevice;
+        }
         if (strcmp(name, "getX") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getX1 : MID_me_getX0);
         if (strcmp(name, "getY") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getY1 : MID_me_getY0);
         if (strcmp(name, "getPressure") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getPressure1 : MID_me_getPressure0);

@@ -28,4 +28,10 @@
 - **H2 – Shader load lâu, màn đen không có tiến độ**: OPEN
 - **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: OPEN
 - **H4 – FPS tụt mạnh trong gameplay trên máy thật**: OPEN
-- **H5 – ×/○/□/△/SELECT/START đều mở menu**: OPEN
+- **H5 – ×/○/□/△/SELECT/START đều mở menu**: **PENDING_HW_TEST** (đã sửa nguyên nhân gốc & kiểm chứng hồi quy trên Vita3K; chờ xác nhận trên máy PS Vita thật để đóng `FIXED`)
+  - **Nguyên nhân gốc**:
+    1. `src/jni/unity_jni.c`: `KeyCharacterMap.get(keyCode, metaState)` được ánh xạ tới `MID_retZeroInt`, nhưng bảng `methodsInt[]` lại gán `{ MID_retZeroInt, m_ret1_int }` (trả `1` thay vì `0`). Khi nhấn bất kỳ phím tay cầm nào (`×/○/□/△/SELECT/START`), `libunity.so` (`ProcessKeyEvent` @ `0x2f7654`) thấy `unicode=1 != 0` nên gọi `SetKeyState(KeyCode.None = 0, down=1)` (`0x4c3bd0`). Trong `globalgamemanagers`, các nút `SHIELD 1P Start` và `SHIELD 1P Back` có `altPositiveButton=""` (`KeyCode.None`), nên `Input.GetButtonDown("SHIELD 1P Start"/"Back")` trả `true` trên mọi nút → `UIPlayingPage.ProcessEvent` (`HasFlag(0x300)`) mở menu Pause.
+    2. `src/reimpl/input_vita.c`: Cần analog phải gửi qua `AXIS_Z`/`AXIS_RZ` (Unity axes 13/14) thay vì `AXIS_RX`/`AXIS_RY` (Unity axes 2/3 khớp bảng `axis_std` `0xd38618` & `SHIELD 1P Right X/Y`).
+    3. `src/jni/unity_jni.c`: `InputEvent.getDevice()` (0 tham số) xung đột `MID_getDevice` với `InputDevice.getDevice(int)` (1 tham số).
+    4. `third_party/falso_jni/FalsoJNI.c`: `CallFloatMethod*`/`CallLongMethod*`/`CallVoidMethod*`/`CallNonvirtual*Method*` không gán `fjni_cur_this = obj`.
+  - **Kiểm chứng hồi quy Vita3K** ([m6_h5_v3k_after_face_btns.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k_after_face_btns.png), [m6_h5_v3k_after_start.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k_after_start.png), [m6_h5_v3k.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k.log)): Nhấn `□`, `×`, `○`, `△` trong Chapter 1-1 KHÔNG mở Pause (Warmech hành động bình thường); nhấn `START` mới mở menu Pause. Cập nhật bảng điều khiển trong `README.md`.
