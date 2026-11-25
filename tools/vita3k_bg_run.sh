@@ -16,7 +16,7 @@ VITA_DATA_DIR="${HOME}/Library/Application Support/Vita3K/Vita3K/fs/ux0/data/imp
 CAP_DIR="${VITA_DATA_DIR}/cap"
 REPLAY_DST="${VITA_DATA_DIR}/replay.txt"
 EBOOT_LOG="${VITA_DATA_DIR}/implosion.log"
-VITA_LOG="${OUT_PREFIX}.log"
+VITA_LOG="${OUT_PREFIX%.png}.log"
 
 export VITASDK="${VITASDK:-${HOME}/vitasdk}"
 
@@ -41,8 +41,19 @@ cp -f "${REPLAY_SRC}" "${REPLAY_DST}"
 BEFORE_PIDS=$(pgrep -f "Vita3K.*IMPL00001" 2>/dev/null | sort || true)
 VITA_PID=""
 
+# Create a temporary Vita3K config copy with surface sync enabled so glReadPixels reads real GPU pixels
+# without modifying the user's global Vita3K config.yml.
+TMP_CFG=$(mktemp /tmp/vita3k_impl_cfg.XXXXXX.yml)
+USER_CFG="${HOME}/Library/Application Support/Vita3K/Vita3K/config.yml"
+if [ -f "${USER_CFG}" ]; then
+  sed -e 's/^disable-surface-sync: true/disable-surface-sync: false/' \
+      "${USER_CFG}" > "${TMP_CFG}"
+else
+  printf "disable-surface-sync: false\n" > "${TMP_CFG}"
+fi
+
 cleanup() {
-  rm -f "${REPLAY_DST}"
+  rm -f "${REPLAY_DST}" "${TMP_CFG}"
   if [ -n "${VITA_PID}" ] && kill -0 "${VITA_PID}" 2>/dev/null; then
     kill -TERM "${VITA_PID}" 2>/dev/null || true
     sleep 1
@@ -53,7 +64,7 @@ trap cleanup EXIT
 
 # 3. Launch Vita3K hidden & in background (NEVER steals focus)
 open -g -j -n -o "${VITA_LOG}" --stderr "${VITA_LOG}" \
-  -a /Applications/Vita3K.app --args --frontend sdl -r IMPL00001
+  -a /Applications/Vita3K.app --args -f -w -c "${TMP_CFG}" --frontend sdl -r IMPL00001
 
 # Discover the newly spawned PID for IMPL00001
 for _ in $(seq 1 30); do
@@ -79,31 +90,35 @@ perl -e '
   my ($pid, $limit, $log) = @ARGV;
   alarm($limit);
   $SIG{ALRM} = sub { exit 124; };
-  my $t = 0;
   while (kill(0, $pid)) {
     if (-f $log) {
       open(my $fh, "<", $log);
       if ($fh) {
-        seek($fh, -4096, 2) if (-s $log > 4096);
+        seek($fh, -8192, 2) if (-s $log > 8192);
         local $/;
         my $tail = <$fh>;
         close($fh);
-        if (defined $tail && $tail =~ /\[REPLAY\] Reached quit frame/) {
-          sleep 1;
+        if (defined $tail && ($tail =~ /\[REPLAY\] Reached quit frame/ || $tail =~ /The app exited with code/)) {
+          select(undef, undef, undef, 0.8);
           exit 0;
+        }
+        if (defined $tail && ($tail =~ /\[invalid_access\]/ || $tail =~ /Could not allocate memory/)) {
+          print STDERR "EARLY ABORT: detected guest crash/OOM in log\n";
+          exit 125;
         }
       }
     }
     select(undef, undef, undef, 0.25);
-    $t++;
   }
   exit 0;
-' "${VITA_PID}" "${TIMEOUT_SECS}" "${EBOOT_LOG}"
+' "${VITA_PID}" "${TIMEOUT_SECS}" "${VITA_LOG}"
 WAIT_RC=$?
 set -e
 
 if [ "${WAIT_RC}" -eq 124 ]; then
   echo "Reached timeout (${TIMEOUT_SECS}s) for PID=${VITA_PID}; stopping cleanly."
+elif [ "${WAIT_RC}" -eq 125 ]; then
+  echo "Aborted PID=${VITA_PID} early due to guest crash/OOM in ${VITA_LOG}."
 fi
 
 cleanup

@@ -84,6 +84,17 @@ static size_t stub_strlcpy(char *dst, const char *src, size_t size) {
     }
     return slen;
 }
+// Zero-initializing Bionic heap allocators (matches Android Scudo ZeroContents semantics
+// and prevents Unity from reading stale newlib heap bytes on failed OBB archive reads).
+static void *bionic_malloc(size_t size) {
+    return calloc(1, size ? size : 1);
+}
+static void *bionic_memalign(size_t alignment, size_t size) {
+    void *p = memalign(alignment, size ? size : 1);
+    if (p && size > 0) memset(p, 0, size);
+    return p;
+}
+
 static void *stub_memmem(const void *haystack, size_t hlen, const void *needle, size_t nlen) {
     if (nlen == 0) return (void *)haystack;
     if (hlen < nlen) return NULL;
@@ -495,11 +506,11 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "select", (uintptr_t)&stub_select },
 
     // Memory / String / Stdlib
-    { "malloc", (uintptr_t)&malloc },
+    { "malloc", (uintptr_t)&bionic_malloc },
     { "calloc", (uintptr_t)&calloc },
     { "realloc", (uintptr_t)&realloc },
     { "free", (uintptr_t)&free },
-    { "memalign", (uintptr_t)&memalign },
+    { "memalign", (uintptr_t)&bionic_memalign },
     { "memcpy", (uintptr_t)&memcpy },
     { "memmove", (uintptr_t)&memmove },
     { "memset", (uintptr_t)&memset },

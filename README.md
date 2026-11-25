@@ -1,0 +1,123 @@
+# Implosion: Never Lose Hope — PS Vita Port (`IMPL00001`)
+
+An Android → PS Vita loader port of **Implosion: Never Lose Hope** (Rayark, Android v1.5.6, `versionCode 200463000`, Unity `2018.4.14f1` IL2CPP) using `so_loader` + `vitaGL` + `FalsoJNI` + `kubridge`.
+
+> **Legal Notice**: This repository contains **zero copyrighted game assets, binaries, or rewritten game logic**. It consists solely of platform shims (Bionic/POSIX, EGL/GLES3 + GLSL ES 3.00→1.00 translator, FMOD→`sceAudioOut`, PS Vita input→Android `InputEvent`, persistent `PlayerPrefs`, and offline Android/Google Play/Firebase/IAP/video JNI shims) plus a static unpack tool for legally owned v1.5.6 Android game files.
+
+---
+
+## Verified Status & Performance (Vita3K `IMPL00001`)
+
+| Metric | Pre-M5 Baseline (`1888c38`) | M5 Optimized (HEAD) |
+|---|---:|---:|
+| **OS Free LPDDR (`sys_lpddr`)** | `25 MB` | **`77 MB`** (+52 MB, 3.1×) |
+| **OS Free CDRAM (`sys_cdram`)** | `4 MB` | **`48 MB`** (+44 MB, 12×) |
+| **Newlib Heap Reservation / Peak Used** | `264 MB` | `224 MB` / **`98 MB` (Menu), `155 MB` (Ch 1-1)** |
+| **Texture VRAM Saved (`>512px` downscale)** | `0 KB` | **`211,102 KB` (~206.2 MB)** across 66 textures |
+| **Main Menu Boot (Google Play Games)** | 8s timeout dialog + manual `CANCEL` | **Instant offline `SIGN_IN_REQUIRED` (~20s, 0 timeout)** |
+| **Chapter 1-1 (`L01S01.unity`) FPS** | 46–59 FPS | **53.1–57.8 FPS** (`42/42` shaders, `21/21` programs, 0 errors) |
+| **Audio (`FMOD` → `sceAudioOut`)** | `24 kHz` stereo S16LE, live PCM | **`24 kHz` stereo S16LE, `nonzero=1620/2500`, `peak=14127`, `rc=0`** |
+| **Guest Crashes / `invalid_access` / OOM** | Shadow-pass `active_write_fb->tex` NULL faults | **0 crashes, 0 `invalid_access`, 0 OOM** |
+
+---
+
+## Controls
+
+Full PS Vita hardware controls and front touchscreen are mapped into Unity's native Android `InputDevice` (`"PS Vita Controller"`, 6 axes) / `KeyEvent` / `MotionEvent` pipeline:
+
+| PS Vita Input | Android Mapping | In-Game Action |
+|---|---|---|
+| **Left Stick** | `AXIS_X`, `AXIS_Y` | Move Warmech |
+| **Right Stick** | `AXIS_Z`, `AXIS_RZ` | Aim ranged weapon |
+| **D-Pad** | `DPAD_UP/DOWN/LEFT/RIGHT` + `AXIS_HAT_X/Y` | Menu navigation / movement |
+| **Cross (`×`)** | `KEYCODE_BUTTON_A` | Confirm / Advance dialogue / Attack |
+| **Circle (`○`)** | `KEYCODE_BUTTON_B` | Cancel / Dodge |
+| **Square (`□`)** | `KEYCODE_BUTTON_X` | Melee combo |
+| **Triangle (`△`)** | `KEYCODE_BUTTON_Y` | Secondary / Special |
+| **L / R** | `KEYCODE_BUTTON_L1` / `R1` | Dash / Skill modifiers |
+| **START / SELECT** | `KEYCODE_BUTTON_START` / `SELECT` | Pause / Menu |
+| **Front Touchscreen** | Multi-touch `MotionEvent` (up to 4 pointers, 960×544) | Full touch UI & virtual controls |
+
+---
+
+## Prerequisites
+
+### On PS Vita Hardware
+1. **HENkaku / Ensō** custom firmware.
+2. **`kubridge.skprx`** installed under `*KERNEL` in `ur0:tai/config.txt`.
+3. **`libshacccg.suprx`** extracted to `ur0:data/libshacccg.suprx` (e.g., via ShaRKBR33D).
+4. Legally owned Android **v1.5.6** (`versionCode 200463000`, `armeabi-v7a`) of `com.rayark.implosion` (APK + `main.200463000.com.rayark.implosion.obb`).
+
+### On Vita3K (macOS / Linux / Windows)
+- Vita3K with `libshacccg.suprx` installed in `ur0:/data/libshacccg.suprx` (Vita3K provides HLE `kubridge` automatically).
+
+---
+
+## Installation
+
+1. **Install the VPK**:
+   Install `build_vita/implosion_vita.vpk` (`Title ID: IMPL00001`) via VitaShell (PS Vita) or Vita3K (`File → Install .vpk`).
+
+2. **Extract & Statically Unpack Android v1.5.6 Assets**:
+   Implosion Android v1.5.6 uses AppGuard runtime packing on `libil2cpp.so` and `global-metadata.dat`. Run the included static unpacker against your extracted APK contents:
+   ```bash
+   python3 tools/unpack_appguard.py \
+     --libil2cpp path/to/extracted/lib/armeabi-v7a/libil2cpp.so \
+     --metadata  path/to/extracted/assets/bin/Data/Managed/Metadata/global-metadata.dat \
+     --out-dir   out_unpacked/
+   ```
+   Expected SHA-256 checksums of unpacked files are documented in [PATCHES.md](PATCHES.md).
+
+3. **Copy Game Data to `ux0:data/implosion/`**:
+   ```text
+   ux0:data/implosion/
+   ├── libmain.so                                   (from APK lib/armeabi-v7a/)
+   ├── libunity.so                                  (from APK lib/armeabi-v7a/)
+   ├── libil2cpp.so                                 (UNPACKED via tools/unpack_appguard.py)
+   ├── global-metadata.dat                          (DECRYPTED via tools/unpack_appguard.py)
+   └── main.200463000.com.rayark.implosion.obb      (from Android/obb/com.rayark.implosion/)
+   ```
+
+4. **Save Data & Cache Locations**:
+   - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini`
+   - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/`
+   - Boot/runtime log: `ux0:data/implosion/boot.log`
+
+---
+
+## Building from Source
+
+Requires [VitaSDK](https://vitasdk.org/) (`VITASDK=~/vitasdk`), CMake ≥ 3.16, and Python 3.
+
+```bash
+export VITASDK="$HOME/vitasdk"
+
+# 1. Clone & build kubridge stubs + vitaGL (with SAFE_DRAW=1 SAFE_UNIFORMS=1 HAVE_SHADER_CACHE=1)
+./tools/setup_deps.sh
+
+# 2. Configure & build release VPK (IMPL_TEST_HARNESS=OFF by default)
+cmake -B build_vita -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake"
+cmake --build build_vita -j8
+# Outputs: build_vita/implosion_vita.self and build_vita/implosion_vita.vpk
+```
+
+### Headless Test Harness (Test Builds Only)
+Test builds compiled with `-DIMPL_TEST_HARNESS=ON` (isolated in `build_vita_test/`) enable `ux0:data/implosion/replay.txt` input scripting and in-eboot `glReadPixels` → PPM framebuffer capture (`ux0:data/implosion/cap/*.ppm`), driven by `tools/vita3k_capture.sh`, `tools/vita3k_interactive.sh`, and `tools/vita3k_play_ch1.sh` using background-only hidden Vita3K (`open -g -j -n`). Release builds (`build_vita/`, `IMPL_TEST_HARNESS=OFF`) compile out all test harness code.
+
+---
+
+## Known Limitations
+
+- **Offline-Only Mode**: Google Play Games (`HelperFragment.fetchToken` / `PendingResult.setResultCallback`), Firebase, and In-App Purchase (`com.coresdk.iapnative`) are stubbed offline (`CommonStatusCodes.SIGN_IN_REQUIRED = 4`), so cloud saves, leaderboards, and IAP are disabled.
+- **Pre-Rendered Video Cutscenes (`EasyMovieTexture`)**: `libBlueDoveMediaRender.so` is shimmed cleanly so opening/menu/story video clips finish immediately without crashing or blocking progression.
+- **Real-Time Shadows**: GLSL ES 3.00 `sampler2DShadow` lookups are translated to `1.0` (unshadowed) and depth-only shadow-map FBOs receive a shared 64×64 dummy color attachment to satisfy `vitaGL`'s color-attachment requirement.
+- **Corrupted Upstream `.xapk` OBB Warning**: Some unofficial `.xapk` mirrors of v1.5.6 ship a `main.200463000.com.rayark.implosion.obb` containing 61 corrupted ZIP local headers (e.g., `e4e6e1df...`, `1da5eab4...`, `3edf7661...`). Our Bionic allocator (`bionic_malloc`/`bionic_memalign`) zero-initializes allocations so Unity skips any damaged archive entry gracefully without OOM or heap-garbage crashes; an intact official Google Play OBB has 0 such warnings.
+
+---
+
+## Credits & Third-Party Licenses
+
+- **`so_loader` / `vitaGL`** by [Rinnegatamante](https://github.com/Rinnegatamante/vitaGL) — MIT License.
+- **`FalsoJNI`** by [v-atamanenko](https://github.com/v-atamanenko/FalsoJNI) — MIT License (`third_party/falso_jni/`).
+- **`kubridge`** by TheOfficialFloW & [bythos14](https://github.com/bythos14/kubridge) — GPL-3.0 License.
+- **Implosion: Never Lose Hope** © Rayark Inc. All rights reserved.

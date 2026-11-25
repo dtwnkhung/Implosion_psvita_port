@@ -1,6 +1,6 @@
 # PATCHES.md — Version Lock & Guest Binary Hooks Registry
 
-> **Rule**: Never rewrite or fabricate game logic. Only platform shims (bionic, JNI, EGL/GLES, OpenSL, I/O, input) are permitted. Any patch/hook into `libunity.so` or `libil2cpp.so` MUST be documented below with exact version-locked binary hash, method name (Il2CppDumper / REA), file/virtual offset, preimage bytes, reason, and original behavior.
+> **Rule**: Never rewrite or fabricate game logic. Only platform shims (bionic, JNI, EGL/GLES, OpenSL/FMOD, I/O, input) are permitted. Any patch/hook into `libunity.so` or `libil2cpp.so` MUST be documented below with exact version-locked binary hash, method name (Il2CppDumper / REA), file/virtual offset, preimage bytes, reason, and original behavior.
 
 ## Target Version Lock (Android v1.5.6, versionCode `200463000`)
 
@@ -26,4 +26,11 @@
 
 ## Game / Engine Runtime Hooks
 
-*(None yet — will be populated starting M1 if any engine/SDK hook is required, with REA/Ghidra evidence in `analysis/rea/`.)*
+**None (0 hooks / 0 binary patches into `libmain.so`, `libunity.so`, or `libil2cpp.so` across M0–M5).**
+
+All compatibility, rendering, audio, input, save, memory optimization, and offline service integration are implemented strictly in platform shims:
+- **Bionic / POSIX / Allocator** (`src/reimpl/bionic_*.c`, `src/reimpl/dynlib.c`): Bionic errno/pthread/futex/I/O/dlfcn, zero-initialized `bionic_malloc`/`bionic_memalign` (matching Android Scudo `ZeroContents`), and offline `libFirebase`/`libBlueDoveMediaRender` `dlsym` stubs.
+- **EGL / GLES3 / GLSL** (`src/reimpl/egl_shim.c`, `src/reimpl/glsl3_to_100.c`): `#version 300 es` → GLSL ES 1.00 translator (including `sampler2DShadow` → `1.0`), `GL_COPY_WRITE_BUFFER`/`glCopyBufferSubData`, persistent `glBindAttribLocation` replay, GLES3 texture swizzle & FP16→RGBA8 upload conversion, static >512px texture downscaling (`206.2 MB` VRAM saved), ETC2→ETC1 compressed texture forwarding, and depth-only FBO 64×64 dummy color attachment so `vitaGL`'s `scene_reset()` never dereferences `active_write_fb->tex == NULL`.
+- **Audio** (`src/reimpl/fmod_vita.c`): `org/fmod/FMODAudioDevice` → PS Vita `sceAudioOut` (`24000 Hz`, stereo S16LE, `grain=512`).
+- **Input & Save** (`src/reimpl/input_vita.c`, `src/reimpl/prefs_store.c`): PS Vita dual sticks + buttons + front touchscreen → Android `InputDevice`/`MotionRange`/`MotionEvent`/`KeyEvent`; `SharedPreferences`/`PlayerPrefs` → `ux0:data/implosion/files/playerprefs.ini`.
+- **Android / Google Play Games / IAP JNI** (`src/jni/unity_jni.c`): `FalsoJNI` Android lifecycle + `UnityPlayer` + `ReflectionHelper` proxy table (`JniProxyObj`) returning `CommonStatusCodes.SIGN_IN_REQUIRED` (`4`) immediately on `HelperFragment.fetchToken` → `PendingResult.setResultCallback` for instant offline boot, plus offline `com/coresdk/iapnative/*` and `android/view/KeyCharacterMap` stubs.

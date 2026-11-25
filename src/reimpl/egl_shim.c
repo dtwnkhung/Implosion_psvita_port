@@ -598,12 +598,18 @@ static uint8_t fp16_to_u8(uint16_t h) {
     return (uint8_t)(v * 255.0f + 0.5f);
 }
 
-static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
+static uint8_t *g_ds_scratch = NULL;
+static size_t   g_ds_scratch_cap = 0;
+
+static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data, size_t *out_sz) {
+    if (out_sz) *out_sz = 0;
     if (!data || w <= 0 || h <= 0) return NULL;
     if (type == 0x140B /* GL_HALF_FLOAT */ || type == 0x8D61 /* GL_HALF_FLOAT_OES */) {
         size_t npix = (size_t)w * (size_t)h;
-        uint8_t *dst = (uint8_t *)malloc(npix * 4);
+        size_t sz = npix * 4;
+        uint8_t *dst = (uint8_t *)malloc(sz);
         if (!dst) return NULL;
+        if (out_sz) *out_sz = sz;
         const uint16_t *src = (const uint16_t *)data;
         if (fmt == GL_RGBA) {
             for (size_t i = 0; i < npix; i++) {
@@ -644,8 +650,10 @@ static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, G
         for (int c = 0; c < 4; c++) sw[c] = g_tex_swizzle[tex][c];
     }
     size_t npix = (size_t)w * (size_t)h;
-    uint8_t *dst = (uint8_t *)malloc(npix * 4);
+    size_t sz = npix * 4;
+    uint8_t *dst = (uint8_t *)malloc(sz);
     if (!dst) return NULL;
+    if (out_sz) *out_sz = sz;
     const uint8_t *src = (const uint8_t *)data;
     if (fmt == 0x1903 /* GL_RED */) {
         // If no explicit swizzle was set, preserve (v,v,v,v) or apply Unity's swizzle (typically 1,1,1,R for fonts)
@@ -691,14 +699,26 @@ static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, G
     return dst;
 }
 
-// Box-filter downscale RGBA8 texture by 2^shift to cap static texture VRAM/CDRAM usage
+static void free_zeroed(void *p, size_t sz) {
+    if (!p) return;
+    if (sz > 0) memset(p, 0, sz);
+    free(p);
+}
+
+// Box-filter downscale RGBA8 texture by 2^shift using reusable scratch buffer (<= 1 MB)
 static uint8_t *downscale_rgba8_shift(const uint8_t *src, GLsizei w, GLsizei h, int shift, GLsizei *out_w, GLsizei *out_h) {
     GLsizei nw = w >> shift;
     GLsizei nh = h >> shift;
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
-    uint8_t *dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4);
-    if (!dst) return NULL;
+    size_t need = (size_t)nw * (size_t)nh * 4;
+    if (need > g_ds_scratch_cap) {
+        uint8_t *nb = (uint8_t *)realloc(g_ds_scratch, need);
+        if (!nb) return NULL;
+        g_ds_scratch = nb;
+        g_ds_scratch_cap = need;
+    }
+    uint8_t *dst = g_ds_scratch;
     int step = 1 << shift;
     int area = step * step;
     for (GLsizei y = 0; y < nh; y++) {
@@ -736,7 +756,8 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         return;
     }
 
-    uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
+    size_t conv_sz = 0;
+    uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
     const uint8_t *rgba_src = conv ? conv : ((fmt == GL_RGBA && type == GL_UNSIGNED_BYTE) ? (const uint8_t *)data : NULL);
 
     // Downscale large static RGBA/RGB 2D textures (>512px) to reduce CDRAM/VRAM pressure.
@@ -760,8 +781,7 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
                      (unsigned)(g_tex_bytes_saved / 1024ULL));
             }
             glTexImage2D(target, 0, GL_RGBA, nw, nh, border, GL_RGBA, GL_UNSIGNED_BYTE, ds);
-            free(ds);
-            free(conv);
+            free_zeroed(conv, conv_sz);
             return;
         }
     }
@@ -772,7 +792,7 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
 
     if (conv) {
         glTexImage2D(target, level, GL_RGBA, w, h, border, GL_RGBA, GL_UNSIGNED_BYTE, conv);
-        free(conv);
+        free_zeroed(conv, conv_sz);
         return;
     }
     if (ifmt == 0x8229 /* GL_R8 */ || ifmt == 0x822B /* GL_RG8 */ || ifmt == 0x8058 /* GL_RGBA8 */ || ifmt == 0x8051 /* GL_RGB8 */ ||
@@ -888,34 +908,69 @@ static void gl_shim_CompressedTexSubImage2D(GLenum target, GLint level, GLint xo
 
 static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
     uint8_t shift = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) ? g_tex_downscaled[g_bound_tex_2d] : 0;
+    size_t conv_sz = 0;
     if (shift > 0) {
         if (level > 0) return; // sub-mips dropped for downscaled texture
-        uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
+        uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
         const uint8_t *rgba_src = conv ? conv : ((fmt == GL_RGBA && type == GL_UNSIGNED_BYTE) ? (const uint8_t *)data : NULL);
         if (rgba_src) {
             GLsizei nw = w, nh = h;
             uint8_t *ds = downscale_rgba8_shift(rgba_src, w, h, shift, &nw, &nh);
             if (ds) {
                 glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
-                free(ds);
-                free(conv);
+                free_zeroed(conv, conv_sz);
                 return;
             }
         }
-        free(conv);
+        free_zeroed(conv, conv_sz);
         return;
     }
-    uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
+    uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
     if (conv) {
         glTexSubImage2D(target, level, xo, yo, w, h, GL_RGBA, GL_UNSIGNED_BYTE, conv);
-        free(conv);
+        free_zeroed(conv, conv_sz);
         return;
     }
     glTexSubImage2D(target, level, xo, yo, w, h, fmt, type, data);
 }
+static GLuint g_dummy_depth_fbo_color_tex = 0;
+
+static void ensure_dummy_color_attachment(GLenum target) {
+    if (glCheckFramebufferStatus(target) == GL_FRAMEBUFFER_COMPLETE) return;
+    if (g_dummy_depth_fbo_color_tex == 0) {
+        GLuint prev_tex = g_bound_tex_2d;
+        glGenTextures(1, &g_dummy_depth_fbo_color_tex);
+        glBindTexture(GL_TEXTURE_2D, g_dummy_depth_fbo_color_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glBindTexture(GL_TEXTURE_2D, prev_tex);
+    }
+    glFramebufferTexture2D(target, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_dummy_depth_fbo_color_tex, 0);
+}
+
 static void gl_shim_FramebufferTexture2D(GLenum target, GLenum att, GLenum textarget, GLuint tex, GLint level) {
     if (g_draw_cnt < 5) LOGI("[GL] glFramebufferTexture2D(t=0x%x, att=0x%x, tex=%u, lvl=%d)", target, att, tex, (int)level);
+    if (att == 0x8D00 /* GL_DEPTH_ATTACHMENT */ ||
+        att == 0x8D20 /* GL_STENCIL_ATTACHMENT */ ||
+        att == 0x821A /* GL_DEPTH_STENCIL_ATTACHMENT */) {
+        // vitaGL only supports GL_COLOR_ATTACHMENT0; ensure depth-only FBOs have a valid color tex
+        // so scene_reset() never dereferences active_write_fb->tex == NULL.
+        if (tex != 0) ensure_dummy_color_attachment(target);
+        return;
+    }
+    if (att == GL_COLOR_ATTACHMENT0 && tex == 0) {
+        // Keep dummy color tex bound rather than setting active_write_fb->tex = NULL on depth-only FBOs
+        ensure_dummy_color_attachment(target);
+        return;
+    }
     glFramebufferTexture2D(target, att, textarget, tex, level);
+}
+static void gl_shim_FramebufferRenderbuffer(GLenum target, GLenum att, GLenum rbtarget, GLuint rb) {
+    if (att == 0x8D00 /* GL_DEPTH_ATTACHMENT */ ||
+        att == 0x8D20 /* GL_STENCIL_ATTACHMENT */ ||
+        att == 0x821A /* GL_DEPTH_STENCIL_ATTACHMENT */) {
+        if (rb != 0) ensure_dummy_color_attachment(target);
+    }
+    glFramebufferRenderbuffer(target, att, rbtarget, rb);
 }
 static GLenum gl_shim_CheckFramebufferStatus(GLenum target) {
     GLenum st = glCheckFramebufferStatus(target);
@@ -1108,6 +1163,8 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glCompressedTexSubImage2D") == 0) return (void *)gl_shim_CompressedTexSubImage2D;
     if (strcmp(procname, "glCompressedTexSubImage3D") == 0) return (void *)gl_shim_CompressedTexSubImage3D;
     if (strcmp(procname, "glCopyBufferSubData") == 0) return (void *)gl_shim_CopyBufferSubData;
+    if (strcmp(procname, "glFramebufferTexture2D") == 0) return (void *)gl_shim_FramebufferTexture2D;
+    if (strcmp(procname, "glFramebufferRenderbuffer") == 0) return (void *)gl_shim_FramebufferRenderbuffer;
     if (strcmp(procname, "glFramebufferTextureLayer") == 0 || strcmp(procname, "glFramebufferTexture3D") == 0) return (void *)gl_shim_FramebufferTextureLayer;
     if (strcmp(procname, "glTexStorage3D") == 0 || strcmp(procname, "glTexStorage3DEXT") == 0) return (void *)gl_shim_TexStorage3D;
     if (strcmp(procname, "glTexStorage2DEXT") == 0) return (void *)gl_shim_TexStorage2D;

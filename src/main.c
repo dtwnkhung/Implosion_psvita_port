@@ -15,9 +15,9 @@
 #include <psp2/power.h>
 #include <psp2/sysmodule.h>
 
-// Tuned in M5 (reduced from 264 MB -> 248 MB): safely clears Chapter 1 transient
-// scene-load peak (~226 MB) while freeing +30 MB OS LPDDR alongside lean vitaGL pools.
-int _newlib_heap_size_user = 248 * 1024 * 1024;
+// Tuned in M5 (reduced from 264 MB -> 224 MB; Chapter 1 peak heap_used = 155 MB):
+// leaves ~77 MB OS LPDDR free alongside lean vitaGL pools (ram=20MB, cdram=64MB, phycont=16MB).
+int _newlib_heap_size_user = 224 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 static so_module g_mod_main;

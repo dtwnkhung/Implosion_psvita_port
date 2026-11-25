@@ -14,8 +14,8 @@ cat > "${TMP_REPLAY}" <<'EOF'
 touch T+30 T+36 389 307
 # Capture Main Menu immediately after Presenter On (no Google Play timeout dialog)
 cap M+45 menu_notimeout
-# Press D-Pad Down / Cross to activate gamepad focus on Main Menu
-btn M+60 M+66 DOWN
+# Press SQUARE (highlights CAMPAIGN box on gamepad focus)
+btn M+60 M+66 SQUARE
 cap M+85 menu_gamepad_focus
 quit M+95
 EOF

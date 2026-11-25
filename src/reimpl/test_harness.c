@@ -174,7 +174,7 @@ void test_harness_init(void) {
                 ev.kind = EV_CAP;
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
-                strncpy(ev.name, t3, sizeof(ev.name) - 1);
+                snprintf(ev.name, sizeof(ev.name), "%s", t3);
                 g_events[g_event_cnt++] = ev;
             }
         } else if (strcasecmp(cmd, "quit") == 0) {
@@ -261,10 +261,12 @@ static void dump_framebuffer_ppm(const char *name, uint32_t swap_idx) {
         LOGE("[CAP] Failed to allocate %u B for %s", (unsigned)rgba_sz, name);
         return;
     }
+    memset(rgba, 0, rgba_sz);
 
     GLint prev_fbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     if (prev_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glFinish();
     glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     if (prev_fbo != 0) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
 
@@ -288,7 +290,7 @@ static void dump_framebuffer_ppm(const char *name, uint32_t swap_idx) {
     uint8_t row_rgb[960 * 3];
     uint32_t nonblack = 0;
     uint64_t luma_sum = 0;
-    // vitaGL glReadPixels on default framebuffer returns bottom-to-top rows; flip to top-to-bottom for PPM
+    // OpenGL glReadPixels returns bottom-to-top rows; flip to top-to-bottom for P6 PPM
     for (int y = H - 1; y >= 0; y--) {
         const uint8_t *src = rgba + (size_t)y * (size_t)W * 4;
         uint8_t *dst = row_rgb;
