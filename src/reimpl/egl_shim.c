@@ -2,6 +2,7 @@
 #include "reimpl/glsl3_to_100.h"
 #include "reimpl/logger.h"
 
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,16 +20,16 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data", 0777);
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
-    LOGI("Initializing vitaGL (960x544, ram=32MB, cdram=108MB, phycont=24MB, circular=8MB, shader_cache enabled)...");
+    LOGI("Initializing vitaGL (960x544, ram=20MB, cdram=64MB, phycont=16MB, circular=6MB, shader_cache enabled)...");
     vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
     vglSetShaderCachePath("ux0:data/implosion/shader_cache");
-    vglSetCircularPoolSize(8 * 1024 * 1024);
+    vglSetCircularPoolSize(6 * 1024 * 1024);
     vglInitWithCustomSizes(
         0x100000,           // legacy pool 1 MB (GLES3 shaders only)
         960, 544,
-        32 * 1024 * 1024,   // RAM pool
-        108 * 1024 * 1024,  // CDRAM pool
-        24 * 1024 * 1024,   // phycont pool
+        20 * 1024 * 1024,   // RAM pool (reduced from 32 MB -> +12 MB OS LPDDR)
+        64 * 1024 * 1024,   // CDRAM pool (reduced from 108 MB -> +44 MB OS CDRAM free)
+        16 * 1024 * 1024,   // phycont pool (reduced from 24 MB -> +8 MB phycont)
         0,
         SCE_GXM_MULTISAMPLE_NONE
     );
@@ -131,28 +132,8 @@ static void gl_shim_InvalidateFramebuffer(GLenum target, GLsizei numAttachments,
 static void gl_shim_DiscardFramebufferEXT(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
     (void)target; (void)numAttachments; (void)attachments;
 }
-static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
-    (void)internalformat;
-    GLenum fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
-    if (levels < 1) levels = 1;
-    if (target == GL_TEXTURE_CUBE_MAP) {
-        for (int face = 0; face < 6; face++) {
-            GLsizei w = width, h = height;
-            for (GLsizei lvl = 0; lvl < levels; lvl++) {
-                glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
-                if (w > 1) w >>= 1;
-                if (h > 1) h >>= 1;
-            }
-        }
-        return;
-    }
-    GLsizei w = width, h = height;
-    for (GLsizei lvl = 0; lvl < levels; lvl++) {
-        glTexImage2D(target, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
-        if (w > 1) w >>= 1;
-        if (h > 1) h >>= 1;
-    }
-}
+static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);
+static void gl_shim_CompressedTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum f, GLsizei sz, const void *d);
 static void gl_shim_TexImage3D(GLenum target, GLint level, GLint internalformat, GLsizei w, GLsizei h, GLsizei d,
                                GLint border, GLenum format, GLenum type, const void *data) {
     (void)target; (void)level; (void)internalformat; (void)w; (void)h; (void)d;
@@ -231,9 +212,6 @@ static void gl_shim_Uniform1uiv(GLint loc, GLsizei count, const GLuint *v) { glU
 static void gl_shim_Uniform2uiv(GLint loc, GLsizei count, const GLuint *v) { glUniform2iv(loc, count, (const GLint *)v); }
 static void gl_shim_Uniform3uiv(GLint loc, GLsizei count, const GLuint *v) { glUniform3iv(loc, count, (const GLint *)v); }
 static void gl_shim_Uniform4uiv(GLint loc, GLsizei count, const GLuint *v) { glUniform4iv(loc, count, (const GLint *)v); }
-static void gl_shim_CompressedTexSubImage2D(GLenum t, GLint l, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum f, GLsizei sz, const void *d) {
-    (void)t; (void)l; (void)xo; (void)yo; (void)w; (void)h; (void)f; (void)sz; (void)d;
-}
 static void gl_shim_CompressedTexSubImage3D(GLenum t, GLint l, GLint xo, GLint yo, GLint zo, GLsizei w, GLsizei h, GLsizei dep, GLenum f, GLsizei sz, const void *d) {
     (void)t; (void)l; (void)xo; (void)yo; (void)zo; (void)w; (void)h; (void)dep; (void)f; (void)sz; (void)d;
 }
@@ -570,8 +548,14 @@ static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintpt
 }
 
 #define MAX_TRACKED_TEX 4096
-static GLenum g_tex_swizzle[MAX_TRACKED_TEX][4];
-static GLuint g_bound_tex_2d = 0;
+#define MAX_TEX_DIM_CAP 512
+static GLenum  g_tex_swizzle[MAX_TRACKED_TEX][4];
+static uint8_t g_tex_downscaled[MAX_TRACKED_TEX];
+static GLuint  g_bound_tex_2d = 0;
+static uint32_t g_tex_downscaled_cnt = 0;
+static uint64_t g_tex_bytes_saved = 0;
+static uint32_t g_comp_tex_cnt = 0;
+static uint64_t g_comp_tex_bytes = 0;
 
 static void init_tex_swizzle_if_needed(GLuint tex) {
     if (tex < MAX_TRACKED_TEX && g_tex_swizzle[tex][0] == 0) {
@@ -706,8 +690,85 @@ static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, G
     return dst;
 }
 
+// Box-filter downscale RGBA8 texture by 2^shift to cap static texture VRAM/CDRAM usage
+static uint8_t *downscale_rgba8_shift(const uint8_t *src, GLsizei w, GLsizei h, int shift, GLsizei *out_w, GLsizei *out_h) {
+    GLsizei nw = w >> shift;
+    GLsizei nh = h >> shift;
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    uint8_t *dst = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4);
+    if (!dst) return NULL;
+    int step = 1 << shift;
+    int area = step * step;
+    for (GLsizei y = 0; y < nh; y++) {
+        GLsizei sy0 = y << shift;
+        for (GLsizei x = 0; x < nw; x++) {
+            GLsizei sx0 = x << shift;
+            uint32_t r = 0, g = 0, b = 0, a = 0;
+            for (int dy = 0; dy < step; dy++) {
+                GLsizei sy = sy0 + dy;
+                if (sy >= h) sy = h - 1;
+                const uint8_t *row = src + ((size_t)sy * (size_t)w) * 4;
+                for (int dx = 0; dx < step; dx++) {
+                    GLsizei sx = sx0 + dx;
+                    if (sx >= w) sx = w - 1;
+                    const uint8_t *px = row + (size_t)sx * 4;
+                    r += px[0]; g += px[1]; b += px[2]; a += px[3];
+                }
+            }
+            uint8_t *out = dst + ((size_t)y * (size_t)nw + (size_t)x) * 4;
+            out[0] = (uint8_t)(r / (uint32_t)area);
+            out[1] = (uint8_t)(g / (uint32_t)area);
+            out[2] = (uint8_t)(b / (uint32_t)area);
+            out[3] = (uint8_t)(a / (uint32_t)area);
+        }
+    }
+    *out_w = nw;
+    *out_h = nh;
+    return dst;
+}
+
 static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void *data) {
+    // Drop sub-mips for textures whose level 0 was downscaled
+    if (target == GL_TEXTURE_2D && level > 0 && g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_downscaled[g_bound_tex_2d]) {
+        g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 4ULL;
+        return;
+    }
+
     uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
+    const uint8_t *rgba_src = conv ? conv : ((fmt == GL_RGBA && type == GL_UNSIGNED_BYTE) ? (const uint8_t *)data : NULL);
+
+    // Downscale large static RGBA/RGB 2D textures (>512px) to reduce CDRAM/VRAM pressure.
+    // Never downscale dynamic font atlases (GL_RED/GL_ALPHA) or FBO attachments (data == NULL).
+    if (target == GL_TEXTURE_2D && level == 0 && rgba_src &&
+        (fmt == GL_RGBA || fmt == GL_RGB) &&
+        (w > MAX_TEX_DIM_CAP || h > MAX_TEX_DIM_CAP)) {
+        int shift = 1;
+        while (((w >> shift) > MAX_TEX_DIM_CAP || (h >> shift) > MAX_TEX_DIM_CAP) && shift < 3) {
+            shift++;
+        }
+        GLsizei nw = w, nh = h;
+        uint8_t *ds = downscale_rgba8_shift(rgba_src, w, h, shift, &nw, &nh);
+        if (ds) {
+            if (g_bound_tex_2d < MAX_TRACKED_TEX) g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
+            g_tex_downscaled_cnt++;
+            g_tex_bytes_saved += ((uint64_t)w * (uint64_t)h - (uint64_t)nw * (uint64_t)nh) * 4ULL;
+            if (g_tex_downscaled_cnt <= 20) {
+                LOGI("[MEM-TEX] Downscaled tex=%u %dx%d -> %dx%d (fmt=0x%x, saved_total=%u KB)",
+                     g_bound_tex_2d, (int)w, (int)h, (int)nw, (int)nh, (unsigned)fmt,
+                     (unsigned)(g_tex_bytes_saved / 1024ULL));
+            }
+            glTexImage2D(target, 0, GL_RGBA, nw, nh, border, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+            free(ds);
+            free(conv);
+            return;
+        }
+    }
+
+    if (target == GL_TEXTURE_2D && level == 0 && g_bound_tex_2d < MAX_TRACKED_TEX) {
+        g_tex_downscaled[g_bound_tex_2d] = 0;
+    }
+
     if (conv) {
         glTexImage2D(target, level, GL_RGBA, w, h, border, GL_RGBA, GL_UNSIGNED_BYTE, conv);
         free(conv);
@@ -721,7 +782,128 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
     glTexImage2D(target, level, ifmt, w, h, border, fmt, type, data);
 }
 
+static int is_compressed_ifmt(GLenum f) {
+    return f == 0x8D64 /* GL_ETC1_RGB8_OES */ ||
+           f == 0x9274 /* GL_COMPRESSED_RGB8_ETC2 */ ||
+           f == 0x9275 /* GL_COMPRESSED_SRGB8_ETC2 */ ||
+           f == 0x9276 /* GL_COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2 */ ||
+           f == 0x9277 /* GL_COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2 */ ||
+           f == 0x9278 /* GL_COMPRESSED_RGBA8_ETC2_EAC */ ||
+           f == 0x9279 /* GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC */;
+}
+
+static GLenum map_compressed_fmt(GLenum f) {
+    switch (f) {
+        case 0x9274: // GL_COMPRESSED_RGB8_ETC2
+        case 0x9275: // GL_COMPRESSED_SRGB8_ETC2
+        case 0x9276:
+        case 0x9277:
+            return 0x8D64; // GL_ETC1_RGB8_OES (identical 8 B / 4x4 block)
+        case 0x9279: // GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
+            return 0x9278; // GL_COMPRESSED_RGBA8_ETC2_EAC
+        default:
+            return f;
+    }
+}
+
+static int is_downscalable_color_ifmt(GLenum f) {
+    return f == GL_RGBA || f == GL_RGB ||
+           f == 0x8058 /* GL_RGBA8 */ || f == 0x8051 /* GL_RGB8 */ ||
+           f == 0x8C43 /* GL_SRGB8_ALPHA8 */ || f == 0x8C41 /* GL_SRGB8 */;
+}
+
+static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+    if (levels < 1) levels = 1;
+    // Compressed textures: defer allocation to glCompressedTexSubImage2D -> glCompressedTexImage2D
+    // so we never waste 8x VRAM allocating uncompressed RGBA8 storage for ETC1/ETC2 textures!
+    if (is_compressed_ifmt(internalformat)) {
+        if (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) {
+            g_tex_downscaled[g_bound_tex_2d] = 0;
+        }
+        return;
+    }
+    GLenum fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
+    if (target == GL_TEXTURE_CUBE_MAP) {
+        for (int face = 0; face < 6; face++) {
+            GLsizei w = width, h = height;
+            for (GLsizei lvl = 0; lvl < levels; lvl++) {
+                glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
+                if (w > 1) w >>= 1;
+                if (h > 1) h >>= 1;
+            }
+        }
+        return;
+    }
+    // Cap large static uncompressed color 2D textures (>512px) to reduce VRAM/CDRAM pressure
+    if (target == GL_TEXTURE_2D && is_downscalable_color_ifmt(internalformat) &&
+        (width > MAX_TEX_DIM_CAP || height > MAX_TEX_DIM_CAP)) {
+        int shift = 1;
+        while (((width >> shift) > MAX_TEX_DIM_CAP || (height >> shift) > MAX_TEX_DIM_CAP) && shift < 3) {
+            shift++;
+        }
+        GLsizei nw = width >> shift; if (nw < 1) nw = 1;
+        GLsizei nh = height >> shift; if (nh < 1) nh = 1;
+        if (g_bound_tex_2d < MAX_TRACKED_TEX) g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
+        g_tex_downscaled_cnt++;
+        // Account for full mip chain savings vs single downscaled level 0
+        uint64_t orig_bytes = (uint64_t)width * (uint64_t)height * 4ULL * (levels > 1 ? 4ULL : 3ULL) / 3ULL;
+        uint64_t new_bytes  = (uint64_t)nw * (uint64_t)nh * 4ULL;
+        if (orig_bytes > new_bytes) g_tex_bytes_saved += (orig_bytes - new_bytes);
+        if (g_tex_downscaled_cnt <= 24) {
+            LOGI("[MEM-TEX] TexStorage2D downscaled tex=%u %dx%d (lvls=%d ifmt=0x%x) -> %dx%d (saved_total=%u KB)",
+                 g_bound_tex_2d, (int)width, (int)height, (int)levels, (unsigned)internalformat,
+                 (int)nw, (int)nh, (unsigned)(g_tex_bytes_saved / 1024ULL));
+        }
+        glTexImage2D(target, 0, (GLint)fmt, nw, nh, 0, fmt, type, NULL);
+        return;
+    }
+    if (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) {
+        g_tex_downscaled[g_bound_tex_2d] = 0;
+    }
+    GLsizei w = width, h = height;
+    for (GLsizei lvl = 0; lvl < levels; lvl++) {
+        glTexImage2D(target, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
+        if (w > 1) w >>= 1;
+        if (h > 1) h >>= 1;
+    }
+}
+
+static void gl_shim_CompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
+    g_comp_tex_cnt++;
+    g_comp_tex_bytes += (imageSize > 0) ? (uint64_t)imageSize : 0ULL;
+    GLenum mfmt = map_compressed_fmt(internalformat);
+    if (g_comp_tex_cnt <= 16) {
+        LOGI("[MEM-TEX] CompressedTexImage2D #%u: fmt=0x%x->0x%x %dx%d lvl=%d sz=%d",
+             g_comp_tex_cnt, (unsigned)internalformat, (unsigned)mfmt, (int)width, (int)height, (int)level, (int)imageSize);
+    }
+    glCompressedTexImage2D(target, level, mfmt, width, height, border, imageSize, data);
+}
+
+static void gl_shim_CompressedTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLsizei sz, const void *data) {
+    if (xo == 0 && yo == 0 && data && sz > 0) {
+        gl_shim_CompressedTexImage2D(target, level, fmt, w, h, 0, sz, data);
+    }
+}
+
 static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
+    uint8_t shift = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) ? g_tex_downscaled[g_bound_tex_2d] : 0;
+    if (shift > 0) {
+        if (level > 0) return; // sub-mips dropped for downscaled texture
+        uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
+        const uint8_t *rgba_src = conv ? conv : ((fmt == GL_RGBA && type == GL_UNSIGNED_BYTE) ? (const uint8_t *)data : NULL);
+        if (rgba_src) {
+            GLsizei nw = w, nh = h;
+            uint8_t *ds = downscale_rgba8_shift(rgba_src, w, h, shift, &nw, &nh);
+            if (ds) {
+                glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+                free(ds);
+                free(conv);
+                return;
+            }
+        }
+        free(conv);
+        return;
+    }
     uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data);
     if (conv) {
         glTexSubImage2D(target, level, xo, yo, w, h, GL_RGBA, GL_UNSIGNED_BYTE, conv);
@@ -777,6 +959,11 @@ static void gl_shim_TexParameteri(GLenum target, GLenum pname, GLint param) {
         }
         return;
     }
+    if (target == GL_TEXTURE_2D && pname == GL_TEXTURE_MIN_FILTER &&
+        g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_downscaled[g_bound_tex_2d] > 0) {
+        if (param == GL_LINEAR_MIPMAP_LINEAR || param == GL_LINEAR_MIPMAP_NEAREST) param = GL_LINEAR;
+        else if (param == GL_NEAREST_MIPMAP_LINEAR || param == GL_NEAREST_MIPMAP_NEAREST) param = GL_NEAREST;
+    }
     switch (pname) {
         case 0x8072: // GL_TEXTURE_WRAP_R
         case 0x813C: // GL_TEXTURE_BASE_LEVEL
@@ -802,6 +989,7 @@ static void gl_shim_DeleteTextures(GLsizei n, const GLuint *textures) {
         for (GLsizei i = 0; i < n; i++) {
             if (textures[i] < MAX_TRACKED_TEX) {
                 g_tex_swizzle[textures[i]][0] = 0;
+                g_tex_downscaled[textures[i]] = 0;
             }
         }
     }
@@ -876,6 +1064,7 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glDeleteTextures") == 0) return (void *)gl_shim_DeleteTextures;
     if (strcmp(procname, "glTexParameteri") == 0) return (void *)gl_shim_TexParameteri;
     if (strcmp(procname, "glTexImage2D") == 0) return (void *)gl_shim_TexImage2D;
+    if (strcmp(procname, "glCompressedTexImage2D") == 0) return (void *)gl_shim_CompressedTexImage2D;
     if (strcmp(procname, "glTexSubImage2D") == 0) return (void *)gl_shim_TexSubImage2D;
     if (strcmp(procname, "glDrawElements") == 0) return (void *)gl_shim_DrawElements;
     if (strcmp(procname, "glDrawArrays") == 0) return (void *)gl_shim_DrawArrays;
@@ -1091,10 +1280,15 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         memset(&mi, 0, sizeof(mi));
         mi.size = sizeof(mi);
         sceKernelGetFreeMemorySize(&mi);
-        LOGI("[PERF] swap=%u fps=%.1f shaders=%u progs=%u draws=%u free_lpddr=%uMB free_cdram=%uMB",
+        struct mallinfo heap = mallinfo();
+        LOGI("[PERF] swap=%u fps=%.1f shaders=%u progs=%u draws=%u sys_lpddr=%uMB sys_cdram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved) comp_tex=%u(%uKB)",
              idx, fps, g_shader_cmp_cnt, g_prog_link_cnt, g_draw_cnt,
              (unsigned)(mi.size_user / (1024 * 1024)),
-             (unsigned)(mi.size_cdram / (1024 * 1024)));
+             (unsigned)(mi.size_cdram / (1024 * 1024)),
+             (unsigned)((size_t)heap.uordblks / (1024 * 1024)),
+             (unsigned)((size_t)heap.fordblks / (1024 * 1024)),
+             g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL),
+             g_comp_tex_cnt, (unsigned)(g_comp_tex_bytes / 1024ULL));
         g_last_fps_us = now;
         g_last_fps_frame = idx;
     }

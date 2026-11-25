@@ -42,7 +42,7 @@ let label = CommandLine.arguments[4]
 if let app = NSRunningApplication(processIdentifier: targetPid) {
     app.activate()
 }
-usleep(250_000)
+usleep(450_000)
 
 let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
 if let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] {
@@ -55,7 +55,7 @@ if let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: An
             let y = (b["Y"] as? Double) ?? 0
             let width = (b["Width"] as? Double) ?? 0
             let height = (b["Height"] as? Double) ?? 0
-            if width * height > bestArea {
+            if width >= 400 && height >= 250 && width * height > bestArea {
                 bestArea = width * height
                 bestRect = CGRect(x: x, y: y, width: width, height: height)
             }
@@ -81,18 +81,25 @@ capture_win() {
   local out_png="$1"
   local win_id
   win_id=$(swift - "${VITA_PID}" <<'SWIFT'
+import AppKit
 import CoreGraphics
 import Foundation
 let targetPid = Int32(CommandLine.arguments[1]) ?? -1
-let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+if let app = NSRunningApplication(processIdentifier: targetPid) {
+    app.activate()
+}
+usleep(150_000)
+let opts: CGWindowListOption = [.optionAll, .excludeDesktopElements]
 if let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] {
     var bestArea = 0.0
     var bestId = -1
     for w in list {
         let pid = (w[kCGWindowOwnerPID as String] as? Int) ?? -1
         let b = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
-        let area = ((b["Width"] as? Double) ?? 0) * ((b["Height"] as? Double) ?? 0)
-        if pid == targetPid && area > bestArea {
+        let width = (b["Width"] as? Double) ?? 0
+        let height = (b["Height"] as? Double) ?? 0
+        let area = width * height
+        if pid == targetPid && width >= 400 && height >= 250 && area > bestArea {
             bestArea = area
             bestId = (w[kCGWindowNumber as String] as? Int) ?? -1
         }
@@ -107,36 +114,45 @@ SWIFT
   fi
 }
 
-echo "Launched Vita3K PID=${VITA_PID}, waiting for timeout flyout..."
+echo "Launched Vita3K PID=${VITA_PID}, waiting for instant Main Menu (Presenter On) or timeout flyout..."
+GOT_INSTANT_MENU=0
 for i in $(seq 1 45); do
   if ! kill -0 "${VITA_PID}" 2>/dev/null; then
     echo "ERROR: Vita3K exited early at ${i}s!" >&2
     tail -n 40 "${VITA_LOG}" >&2 || true
     exit 2
   fi
-  if grep -q "Show timeout confirm flyout" "${VITA_LOG}" 2>/dev/null; then
-    echo "Timeout flyout at ${i}s"
-    break
-  fi
-  sleep 1
-done
-
-sleep 1.5
-send_click 0.405 0.565 "CANCEL"
-
-for i in $(seq 1 15); do
   if grep -q "Presenter On" "${VITA_LOG}" 2>/dev/null; then
-    echo "Main menu ready at +${i}s"
+    echo "INSTANT Main Menu reached at ${i}s (NO Google Play timeout dialog!)"
+    GOT_INSTANT_MENU=1
+    break
+  fi
+  if grep -q "Show timeout confirm flyout" "${VITA_LOG}" 2>/dev/null; then
+    echo "Timeout flyout appeared at ${i}s (fallback)"
     break
   fi
   sleep 1
 done
 
-sleep 1.5
+if [ "${GOT_INSTANT_MENU}" -eq 0 ]; then
+  sleep 1.5
+  send_click 0.405 0.565 "CANCEL"
+  for i in $(seq 1 15); do
+    if grep -q "Presenter On" "${VITA_LOG}" 2>/dev/null; then
+      echo "Main menu ready at +${i}s"
+      break
+    fi
+    sleep 1
+  done
+fi
+
+sleep 2.5
+capture_win "${OUT_PREFIX}_menu_notimeout.png"
+# Click CAMPAIGN at (0.50, 0.700) once (send_click activates window first)
 send_click 0.50 0.700 "CAMPAIGN"
 
-# Wait for Chapter 1-1 fade-in & radio dialogue (26s after clicking CAMPAIGN)
-sleep 26
+# Wait for Chapter 1-1 fade-in & radio dialogue (20s after clicking CAMPAIGN)
+sleep 20
 if kill -0 "${VITA_PID}" 2>/dev/null; then
   capture_win "${OUT_PREFIX}_intro.png"
 fi
@@ -149,11 +165,11 @@ import Foundation
 let targetPid = Int32(CommandLine.arguments[1]) ?? -1
 if let app = NSRunningApplication(processIdentifier: targetPid) { app.activate() }
 usleep(200_000)
-for _ in 0..<11 {
+for _ in 0..<15 {
     CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: true)?.post(tap: .cghidEventTap)
     usleep(110_000)
     CGEvent(keyboardEventSource: nil, virtualKey: 7, keyDown: false)?.post(tap: .cghidEventTap)
-    usleep(550_000)
+    usleep(480_000)
 }
 SWIFT
 
@@ -210,6 +226,6 @@ cleanup
 trap - EXIT
 
 echo "=== Log tail & key events ==="
-grep -E '\[PERF\]|\[AUDIO\]|\[INPUT\]|\[SAVE\]|glCompileShader|glLinkProgram|FAILED|Exception|IMPLOSION|Loading|Scene|Level|OOM|abort|SIGSEGV|Could not allocate' "${VITA_LOG}" | tail -n 80 || true
+grep -E '\[GPG\]|\[MEM-TEX\]|\[PERF\]|\[AUDIO\]|\[INPUT\]|\[SAVE\]|Play Games|SocialManager|Start Menu|FAILED|UNMAPPED|Exception' "${VITA_LOG}" | grep -v "Timer =" | tail -n 80 || true
 echo "=== Files in ux0:data/implosion/files ==="
 find "${FILES_DIR}" -maxdepth 3 -ls 2>/dev/null || true

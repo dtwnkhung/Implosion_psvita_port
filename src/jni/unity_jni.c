@@ -59,7 +59,31 @@ static int g_obj_alert_builder    = 0x11C;
 static int g_obj_alert_dialog     = 0x11D;
 static int g_obj_message          = 0x11E;
 static int g_obj_fmod_device      = 0x11F;
+static int g_obj_gpg_pending      = 0x120;
+static int g_obj_gpg_result       = 0x121;
 static int g_obj_generic          = 0x199;
+
+#define MAX_JNI_PROXIES 64
+#define JNI_PROXY_MAGIC 0x50525859
+typedef struct {
+    int magic;
+    jint handle;
+} JniProxyObj;
+static JniProxyObj g_proxies[MAX_JNI_PROXIES];
+static unsigned int g_proxy_next = 0;
+
+static jobject alloc_jni_proxy(jint handle) {
+    JniProxyObj *p = &g_proxies[(g_proxy_next++) & (MAX_JNI_PROXIES - 1)];
+    p->magic = JNI_PROXY_MAGIC;
+    p->handle = handle;
+    return (jobject)p;
+}
+
+static int is_jni_proxy(jobject obj) {
+    uintptr_t a = (uintptr_t)obj;
+    return a >= (uintptr_t)&g_proxies[0] && a < (uintptr_t)&g_proxies[MAX_JNI_PROXIES] &&
+           ((const JniProxyObj *)obj)->magic == JNI_PROXY_MAGIC;
+}
 
 static volatile jlong g_choreo_proxy_ptr = 0;
 static volatile jint  g_msg_what         = 0;
@@ -728,6 +752,64 @@ static jobject m_refl_getFieldID(jmethodID id, va_list args) {
     jboolean is_static = (jboolean)va_arg(args, int);
     return refl_get_field_impl(cls, jname, jsig, is_static);
 }
+static jobject m_refl_newProxyInstance(jmethodID id, va_list args) {
+    (void)id;
+    jint handle = va_arg(args, jint);
+    return alloc_jni_proxy(handle);
+}
+
+// Offline Google Play Games JNI stubs: immediately report SIGN_IN_REQUIRED (4)
+// via ResultCallback.onResult so SocialManager enters offline mode without waiting for timeout.
+static jobject m_gpg_fetchToken(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    static int logged = 0;
+    if (!logged++) {
+        LOGI("[GPG] HelperFragment.fetchToken() -> offline PendingResult (SIGN_IN_REQUIRED)");
+    }
+    return (jobject)&g_obj_gpg_pending;
+}
+
+static void gpg_invoke_result_cb(jobject cb) {
+    if (!is_jni_proxy(cb)) {
+        LOGW("[GPG] setResultCallback called with non-proxy obj=%p", cb);
+        return;
+    }
+    typedef jobject (*proxy_invoke_fn)(JNIEnv *, jclass, jint, jstring, jobjectArray);
+    proxy_invoke_fn inv = (proxy_invoke_fn)unity_jni_get_native("nativeProxyInvoke");
+    if (!inv) {
+        LOGW("[GPG] nativeProxyInvoke not registered yet!");
+        return;
+    }
+    jint handle = ((const JniProxyObj *)cb)->handle;
+    jobjectArray arr = jni->NewObjectArray(&jni, 1, intern_class("java/lang/Object"), (jobject)&g_obj_gpg_result);
+    LOGI("[GPG] setResultCallback -> invoking onResult(SIGN_IN_REQUIRED=4) on proxy handle=%d", (int)handle);
+    inv(&jni, NULL, handle, make_jstr("onResult"), arr);
+}
+
+static void m_gpg_setResultCallback(jmethodID id, va_list args) {
+    (void)id;
+    jobject cb = va_arg(args, jobject);
+    gpg_invoke_result_cb(cb);
+}
+
+static jobject m_gpg_getStatus(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return (jobject)&g_obj_gpg_result;
+}
+
+static jint m_gpg_getStatusCode(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    static int logged = 0;
+    if (!logged++) {
+        LOGI("[GPG] TokenResult.getStatusCode() -> 4 (CommonStatusCodes.SIGN_IN_REQUIRED)");
+    }
+    return 4; // CommonStatusCodes.SIGN_IN_REQUIRED
+}
+
+static jobject m_retEmptyStr(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return make_jstr("");
+}
 
 static jint m_ret0_int(jmethodID id, va_list args) { (void)id; (void)args; return 0; }
 static jint m_ret1_int(jmethodID id, va_list args) { (void)id; (void)args; return 1; }
@@ -953,6 +1035,14 @@ enum {
     MID_me_obtain,
     MID_getDescriptor,
     MID_str_init,
+    MID_gpg_fetchToken,
+    MID_gpg_setResultCallback,
+    MID_gpg_getStatus,
+    MID_gpg_getStatusCode,
+    MID_gpg_getAuthCode,
+    MID_gpg_getEmail,
+    MID_gpg_getIdToken,
+    MID_retEmptyStr,
 };
 
 enum {
@@ -1230,6 +1320,14 @@ NameToMethodID nameToMethodId[] = {
     { MID_me_obtain, "obtain", METHOD_TYPE_OBJECT },
     { MID_getDescriptor, "getDescriptor", METHOD_TYPE_OBJECT },
     { MID_str_init, "java/lang/String/<init>", METHOD_TYPE_OBJECT },
+    { MID_gpg_fetchToken, "fetchToken", METHOD_TYPE_OBJECT },
+    { MID_gpg_setResultCallback, "setResultCallback", METHOD_TYPE_VOID },
+    { MID_gpg_getStatus, "getStatus", METHOD_TYPE_OBJECT },
+    { MID_gpg_getStatusCode, "getStatusCode", METHOD_TYPE_INT },
+    { MID_gpg_getAuthCode, "getAuthCode", METHOD_TYPE_OBJECT },
+    { MID_gpg_getEmail, "getEmail", METHOD_TYPE_OBJECT },
+    { MID_gpg_getIdToken, "getIdToken", METHOD_TYPE_OBJECT },
+    { MID_retEmptyStr, "_retEmptyStr", METHOD_TYPE_OBJECT },
 };
 
 MethodsBoolean methodsBoolean[] = {
@@ -1313,6 +1411,7 @@ MethodsInt methodsInt[] = {
     { MID_ke_getRepeatCount, m_ret0_int },
     { MID_ke_getUnicodeChar, m_ret0_int },
     { MID_system_identityHashCode, m_ret1_int },
+    { MID_gpg_getStatusCode, m_gpg_getStatusCode },
 };
 MethodsLong methodsLong[] = {
     { MID_getLong, m_ret0_long },
@@ -1414,12 +1513,18 @@ MethodsObject methodsObject[] = {
     { MID_refl_getConstructorID, m_refl_getConstructorID },
     { MID_refl_getMethodID, m_refl_getMethodID },
     { MID_refl_getFieldID, m_refl_getFieldID },
-    { MID_refl_newProxyInstance, m_retGenericObj },
+    { MID_refl_newProxyInstance, m_refl_newProxyInstance },
     { MID_class_forName, m_class_forName },
     { MID_fmod_init, m_fmod_init },
     { MID_me_obtain, m_me_obtain },
     { MID_getDescriptor, m_getDescriptor },
     { MID_str_init, m_str_init },
+    { MID_gpg_fetchToken, m_gpg_fetchToken },
+    { MID_gpg_getStatus, m_gpg_getStatus },
+    { MID_gpg_getAuthCode, m_retEmptyStr },
+    { MID_gpg_getEmail, m_retEmptyStr },
+    { MID_gpg_getIdToken, m_retEmptyStr },
+    { MID_retEmptyStr, m_retEmptyStr },
 };
 MethodsShort methodsShort[] = { { 0, NULL } };
 MethodsVoid methodsVoid[] = {
@@ -1458,6 +1563,7 @@ MethodsVoid methodsVoid[] = {
     { MID_fmod_stop, m_fmod_stop },
     { MID_fmod_close, m_fmod_close },
     { MID_fmod_stopRecord, m_nop_void },
+    { MID_gpg_setResultCallback, m_gpg_setResultCallback },
 };
 
 NameToFieldID nameToFieldId[] = {
@@ -1628,6 +1734,7 @@ static jobject (*orig_CallObjectMethodA)(JNIEnv *, jobject, jmethodID, const jva
 static jint (*orig_CallIntMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
 static jfloat (__attribute__((pcs("aapcs"))) *orig_CallFloatMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
 static jboolean (*orig_CallBooleanMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
+static void (*orig_CallVoidMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
 static jint (*orig_GetIntField)(JNIEnv *, jobject, jfieldID) = NULL;
 
 static jmethodID my_FromReflectedMethod(JNIEnv *env, jobject method) {
@@ -1655,8 +1762,15 @@ static jobject my_CallStaticObjectMethodA(JNIEnv *env, jclass clazz, jmethodID m
     if ((intptr_t)mid == MID_refl_getFieldID && args) {
         return refl_get_field_impl((jclass)args[0].l, (jstring)args[1].l, (jstring)args[2].l, args[3].z);
     }
-    if ((intptr_t)mid == MID_refl_newProxyInstance) {
-        return (jobject)&g_obj_generic;
+    if ((intptr_t)mid == MID_refl_newProxyInstance && args) {
+        return alloc_jni_proxy(args[0].i);
+    }
+    if ((intptr_t)mid == MID_gpg_fetchToken) {
+        static int logged = 0;
+        if (!logged++) {
+            LOGI("[GPG] HelperFragment.fetchToken[A]() -> offline PendingResult (SIGN_IN_REQUIRED)");
+        }
+        return (jobject)&g_obj_gpg_pending;
     }
     if ((intptr_t)mid == MID_class_forName && args) {
         return class_for_name_impl((jstring)args[0].l);
@@ -1781,6 +1895,14 @@ static jboolean my_CallBooleanMethodA(JNIEnv *env, jobject obj, jmethodID mid, c
     return orig_CallBooleanMethodA(env, obj, mid, args);
 }
 
+static void my_CallVoidMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jvalue *args) {
+    if ((intptr_t)mid == MID_gpg_setResultCallback && args) {
+        gpg_invoke_result_cb(args[0].l);
+        return;
+    }
+    orig_CallVoidMethodA(env, obj, mid, args);
+}
+
 static jint my_GetIntField(JNIEnv *env, jobject obj, jfieldID fid) {
     if ((intptr_t)fid == FID_what) {
         return g_msg_what;
@@ -1899,6 +2021,9 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
         if (sig && strstr(sig, ")Z")) return (jmethodID)(intptr_t)MID_retFalse;
         return (jmethodID)(intptr_t)MID_retNullObj;
     }
+    if (cname && strcmp(cname, "android/view/KeyCharacterMap") == 0 && name) {
+        if (strcmp(name, "get") == 0) return (jmethodID)(intptr_t)MID_retZeroInt;
+    }
     if (cname && strcmp(cname, "java/lang/String") == 0 && name && strcmp(name, "<init>") == 0) {
         return (jmethodID)(intptr_t)MID_str_init;
     }
@@ -1933,6 +2058,17 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
 }
 
 static jmethodID my_GetStaticMethodID(JNIEnv *env, jclass clazz, const char *name, const char *sig) {
+    const char *cname = safe_class_name(clazz);
+    if (cname && strcmp(cname, "android/view/KeyCharacterMap") == 0 && name) {
+        if (strcmp(name, "load") == 0) return (jmethodID)(intptr_t)MID_obj_init;
+    }
+    if (cname && strstr(cname, "com/coresdk/iapnative/") != NULL && name) {
+        if (sig && strstr(sig, ")V")) return (jmethodID)(intptr_t)MID_nopVoid;
+        if (sig && strstr(sig, ")Ljava/lang/String;")) return (jmethodID)(intptr_t)MID_retEmptyStr;
+        if (sig && strstr(sig, ")Z")) return (jmethodID)(intptr_t)MID_retFalse;
+        if (sig && strstr(sig, ")I")) return (jmethodID)(intptr_t)MID_retZeroInt;
+        return (jmethodID)(intptr_t)MID_retNullObj;
+    }
     jmethodID id = orig_GetStaticMethodID(env, clazz, name, sig);
     if (!id) {
         LOGW("[JNI] GetStaticMethodID UNMAPPED: class=%s method=%s %s",
@@ -1997,6 +2133,8 @@ void unity_jni_init(void) {
     iface->CallFloatMethodA = my_CallFloatMethodA;
     orig_CallBooleanMethodA = iface->CallBooleanMethodA;
     iface->CallBooleanMethodA = my_CallBooleanMethodA;
+    orig_CallVoidMethodA = iface->CallVoidMethodA;
+    iface->CallVoidMethodA = my_CallVoidMethodA;
     orig_GetIntField = iface->GetIntField;
     iface->GetIntField = my_GetIntField;
 
