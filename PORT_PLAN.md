@@ -67,7 +67,7 @@ Nguyên nhân: nền menu là video `assets/movie/titlescreen.mp4` (OBB) phát q
 - Ưu tiên: hiện thực plugin video bằng **sceAvPlayer** (giải mã H.264 phần cứng) → cập nhật GL texture mà plugin trả về cho Unity (đọc kỹ API JNI/native của EasyMovieTexture mà game gọi; ghi PATCHES.md nếu cần hook). Kiểm profile/độ phân giải mp4 (ffprobe); nếu vượt khả năng AvPlayer thì chuyển mã bản Vita (≤960×544, H.264 baseline/main) lưu ở `ux0:data/implosion/movie_vita/` + redirect đường dẫn ở lớp I/O, script chuyển mã trong `tools/`.
 - Phương án dự phòng (người dùng chấp nhận): ảnh nền tĩnh trích từ frame của titlescreen.mp4, tối ưu 960×544.
 
-### H4 – Hiệu năng không ổn định trên máy thật (khó → gemini-4-neon-xhigh nếu cần)
+### H4 – Hiệu năng không ổn định trên máy thật (khó)
 - Bật `[PERF]` trong build release (mỗi 2 s: fps, ms CPU main/render, draws, shader compile trong khung, RAM/CDRAM, GC) ghi boot.log; thêm overlay FPS bật/tắt bằng tổ hợp L+R+SELECT.
 - Profiling trên máy thật để biết nút thắt: compile shader trong gameplay (stutter), GC/IL2CPP, draw call, fill-rate, texture upload.
 - Hướng tối ưu (đo trước/sau, máy thật): render nội bộ ~85% (816×462) + upscale; vitaGL speedhack an toàn; giảm Unity QualitySettings qua cơ chế có sẵn của game (không bịa logic); clocks 444/222/222/166 đã đặt; tránh glReadPixels/finish thừa; giảm texture lớn.

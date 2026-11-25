@@ -2,7 +2,7 @@
 
 Lệnh chạy (trong thư mục implosion_vita):
 ```bash
-agy --model gemini-4-neon-high --effort high --dangerously-skip-permissions -p "$(sed -n '/^--- PROMPT BẮT ĐẦU ---$/,/^--- PROMPT KẾT THÚC ---$/p' ANTIGRAVITY_HANDOFF.md)" >> analysis/agy_run.log 2>&1
+agy --model gemini-4-neon-xhigh --effort xhigh --dangerously-skip-permissions -p "$(sed -n '/^--- PROMPT BẮT ĐẦU ---$/,/^--- PROMPT KẾT THÚC ---$/p' ANTIGRAVITY_HANDOFF.md)" >> analysis/agy_run.log 2>&1
 ```
 Tiếp tục lượt sau: thêm `-c`.
 
