@@ -1,0 +1,399 @@
+#include "reimpl/bionic_sys.h"
+#include "reimpl/dynlib.h"
+#include "reimpl/egl_shim.h"
+#include "reimpl/logger.h"
+#include "loader/so_util.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <psp2/kernel/clib.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/rtc.h>
+
+#define UNIX_EPOCH_US 62135587294000000ULL
+
+uintptr_t bionic_stack_chk_guard = 0xDEADBEEFu;
+char *bionic_environ[4] = { "HOME=" DATA_PATH, "TMPDIR=" DATA_PATH "cache", NULL, NULL };
+
+static const char *g_dlerror_msg = NULL;
+
+#define DL_HANDLE_GLES    ((void *)0x1001)
+#define DL_HANDLE_EGL     ((void *)0x1002)
+#define DL_HANDLE_ANDROID ((void *)0x1003)
+#define DL_HANDLE_LIBC    ((void *)0x1004)
+
+static const char *prio_str(int p) {
+    switch (p) {
+        case 2: return "AND-V";
+        case 3: return "AND-D";
+        case 4: return "AND-I";
+        case 5: return "AND-W";
+        case 6: return "AND-E";
+        case 7: return "AND-F";
+        default: return "AND";
+    }
+}
+
+int bionic_android_log_write(int prio, const char *tag, const char *text) {
+    impl_log_printf(prio_str(prio), "[%s] %s", tag ? tag : "?", text ? text : "");
+    return 0;
+}
+
+int bionic_android_log_vprint(int prio, const char *tag, const char *fmt, va_list ap) {
+    char buf[1400];
+    vsnprintf(buf, sizeof(buf), fmt ? fmt : "", ap);
+    impl_log_printf(prio_str(prio), "[%s] %s", tag ? tag : "?", buf);
+    return 0;
+}
+
+int bionic_android_log_print(int prio, const char *tag, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = bionic_android_log_vprint(prio, tag, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int bionic_clock_gettime(int clock_id, struct timespec *tp) {
+    if (!tp) return -1;
+    if (clock_id == 0 || clock_id == 5 || clock_id == 8 || clock_id == 11) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        tp->tv_sec = tv.tv_sec;
+        tp->tv_nsec = tv.tv_usec * 1000L;
+    } else {
+        uint64_t us = sceKernelGetProcessTimeWide();
+        tp->tv_sec = (time_t)(us / 1000000ULL);
+        tp->tv_nsec = (long)((us % 1000000ULL) * 1000ULL);
+    }
+    return 0;
+}
+
+int bionic_clock_getres(int clock_id, struct timespec *res) {
+    (void)clock_id;
+    if (res) { res->tv_sec = 0; res->tv_nsec = 1000; }
+    return 0;
+}
+
+int bionic_gettimeofday(struct timeval *tv, void *tz) {
+    (void)tz;
+    if (tv) gettimeofday(tv, NULL);
+    return 0;
+}
+
+int bionic_nanosleep(const struct timespec *req, struct timespec *rem) {
+    if (req) {
+        uint64_t us = (uint64_t)req->tv_sec * 1000000ULL + (uint64_t)req->tv_nsec / 1000ULL;
+        if (us == 0 && req->tv_nsec > 0) us = 1;
+        sceKernelDelayThread((SceUInt)us);
+    }
+    if (rem) { rem->tv_sec = 0; rem->tv_nsec = 0; }
+    return 0;
+}
+
+int bionic_usleep(unsigned int usec) {
+    sceKernelDelayThread(usec);
+    return 0;
+}
+
+int bionic_sched_yield(void) {
+    sceKernelDelayThread(0);
+    return 0;
+}
+
+int bionic_system_property_get(const char *name, char *value) {
+    if (!name || !value) return 0;
+    const char *v = "";
+    if (strcmp(name, "ro.build.version.sdk") == 0) v = "28";
+    else if (strcmp(name, "ro.build.version.release") == 0) v = "9";
+    else if (strcmp(name, "ro.product.model") == 0) v = "PSVita";
+    else if (strcmp(name, "ro.product.manufacturer") == 0) v = "Sony";
+    else if (strcmp(name, "ro.product.brand") == 0) v = "Sony";
+    else if (strcmp(name, "ro.product.device") == 0) v = "vita";
+    else if (strcmp(name, "ro.product.cpu.abi") == 0) v = "armeabi-v7a";
+    else if (strcmp(name, "ro.product.cpu.abilist") == 0) v = "armeabi-v7a,armeabi";
+    else if (strcmp(name, "ro.product.cpu.abilist32") == 0) v = "armeabi-v7a,armeabi";
+    else if (strcmp(name, "ro.hardware") == 0) v = "vita";
+    else if (strcmp(name, "persist.sys.locale") == 0 || strcmp(name, "ro.product.locale") == 0) v = "en-US";
+    strcpy(value, v);
+    LOGD("__system_property_get(%s) -> \"%s\"", name, v);
+    return (int)strlen(v);
+}
+
+long bionic_sysconf(int name) {
+    // Bionic sysconf constants (ARM32)
+    switch (name) {
+        case 0x0027: // _SC_PAGESIZE
+        case 0x0028: // _SC_PAGE_SIZE
+            return 4096;
+        case 0x0060: // _SC_NPROCESSORS_CONF
+        case 0x0061: // _SC_NPROCESSORS_ONLN
+            return 3;
+        case 0x0002: // _SC_CLK_TCK
+            return 100;
+        case 0x0062: // _SC_PHYS_PAGES
+            return 112500; // ~450 MB
+        default:
+            return 4096;
+    }
+}
+
+unsigned long bionic_getauxval(unsigned long type) {
+    if (type == 16) { // AT_HWCAP: VFP (0x40) | NEON (0x1000) | VFPv3 (0x2000) | THUMBEE | IDIVA? Keep safe VFP+NEON+VFPv3
+        return 0x00003040UL;
+    }
+    return 0;
+}
+
+typedef struct {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+} bionic_utsname;
+
+int bionic_uname(void *buf) {
+    if (!buf) return -1;
+    bionic_utsname *u = (bionic_utsname *)buf;
+    memset(u, 0, sizeof(*u));
+    strcpy(u->sysname, "Linux");
+    strcpy(u->nodename, "psvita");
+    strcpy(u->release, "4.14.0-vita");
+    strcpy(u->version, "#1 SMP");
+    strcpy(u->machine, "armv7l");
+    return 0;
+}
+
+int bionic_getpid(void) { return 1000; }
+int bionic_gettid(void) { return (int)sceKernelGetThreadId(); }
+int bionic_getuid(void) { return 10000; }
+int bionic_prctl(int option, ...) { (void)option; return 0; }
+#define FUTEX_BUCKETS 64
+
+typedef struct {
+    SceKernelLwMutexWork mtx;
+    SceKernelLwCondWork cond;
+} FutexBucket;
+
+static FutexBucket g_futex_buckets[FUTEX_BUCKETS];
+static volatile int g_futex_inited = 0;
+static SceKernelLwMutexWork g_futex_init_mtx;
+static volatile int g_futex_init_mtx_ready = 0;
+
+static void ensure_futex_init(void) {
+    if (__atomic_load_n(&g_futex_inited, __ATOMIC_ACQUIRE)) return;
+    if (!g_futex_init_mtx_ready) {
+        sceKernelCreateLwMutex(&g_futex_init_mtx, "futex_init", 0, 0, NULL);
+        g_futex_init_mtx_ready = 1;
+    }
+    sceKernelLockLwMutex(&g_futex_init_mtx, 1, NULL);
+    if (!g_futex_inited) {
+        for (int i = 0; i < FUTEX_BUCKETS; i++) {
+            sceKernelCreateLwMutex(&g_futex_buckets[i].mtx, "futex_m", 0, 0, NULL);
+            sceKernelCreateLwCond(&g_futex_buckets[i].cond, "futex_c", 0, &g_futex_buckets[i].mtx, NULL);
+        }
+        __atomic_store_n(&g_futex_inited, 1, __ATOMIC_RELEASE);
+    }
+    sceKernelUnlockLwMutex(&g_futex_init_mtx, 1);
+}
+
+static long bionic_futex(volatile int *uaddr, int op, int val, const struct timespec *timeout) {
+    if (!uaddr) { errno = EINVAL; return -1; }
+    ensure_futex_init();
+    int cmd = op & 0x7F; // strip FUTEX_PRIVATE_FLAG (0x80)
+    FutexBucket *b = &g_futex_buckets[((uintptr_t)uaddr >> 2) & (FUTEX_BUCKETS - 1)];
+
+    if (cmd == 0) { // FUTEX_WAIT
+        sceKernelLockLwMutex(&b->mtx, 1, NULL);
+        if (__atomic_load_n(uaddr, __ATOMIC_SEQ_CST) != val) {
+            sceKernelUnlockLwMutex(&b->mtx, 1);
+            errno = EAGAIN;
+            return -1;
+        }
+        int rc;
+        if (timeout) {
+            uint64_t us = (uint64_t)timeout->tv_sec * 1000000ULL + (uint64_t)timeout->tv_nsec / 1000ULL;
+            if (us == 0) {
+                sceKernelUnlockLwMutex(&b->mtx, 1);
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            SceUInt to = (us > 0x7fffffffULL) ? 0x7fffffffU : (SceUInt)us;
+            rc = sceKernelWaitLwCond(&b->cond, &to);
+            sceKernelUnlockLwMutex(&b->mtx, 1);
+            if (rc < 0) { errno = ETIMEDOUT; return -1; }
+            return 0;
+        }
+        rc = sceKernelWaitLwCond(&b->cond, NULL);
+        sceKernelUnlockLwMutex(&b->mtx, 1);
+        return (rc >= 0) ? 0 : -1;
+    } else if (cmd == 1) { // FUTEX_WAKE
+        sceKernelLockLwMutex(&b->mtx, 1, NULL);
+        if (val > 0) {
+            sceKernelSignalLwCondAll(&b->cond);
+        }
+        sceKernelUnlockLwMutex(&b->mtx, 1);
+        return val > 0 ? val : 0;
+    }
+    LOGW("[FUTEX] unhandled cmd=%d (op=0x%x)", cmd, op);
+    return 0;
+}
+
+long bionic_syscall(long number, ...) {
+    if (number == 224) return (long)sceKernelGetThreadId(); // __NR_gettid on ARM EABI
+    if (number == 240) { // __NR_futex on ARM EABI
+        va_list ap;
+        va_start(ap, number);
+        volatile int *uaddr = va_arg(ap, volatile int *);
+        int op = va_arg(ap, int);
+        int val = va_arg(ap, int);
+        const struct timespec *timeout = va_arg(ap, const struct timespec *);
+        va_end(ap);
+        return bionic_futex(uaddr, op, val, timeout);
+    }
+    return 0;
+}
+int bionic_sigaction(int signum, const void *act, void *oldact) {
+    (void)signum; (void)act;
+    if (oldact) memset(oldact, 0, 20);
+    return 0;
+}
+void *bionic_bsd_signal(int signum, void *handler) { (void)signum; (void)handler; return NULL; }
+int bionic_sigsuspend(const void *mask) { (void)mask; errno = EINTR; return -1; }
+int bionic_raise(int sig) { LOGW("raise(%d)", sig); return 0; }
+int bionic_kill(int pid, int sig) { LOGW("kill(%d, %d)", pid, sig); return 0; }
+int bionic_tgkill(int tgid, int tid, int sig) { LOGW("tgkill(%d, %d, %d)", tgid, tid, sig); return 0; }
+int bionic_getpriority(int which, int who) { (void)which; (void)who; return 0; }
+int bionic_setpriority(int which, int who, int prio) { (void)which; (void)who; (void)prio; return 0; }
+int bionic_sched_get_priority_min(int policy) { (void)policy; return 0; }
+int bionic_sched_get_priority_max(int policy) { (void)policy; return 99; }
+
+void *bionic_dlopen(const char *filename, int flags) {
+    (void)flags;
+    g_dlerror_msg = NULL;
+    if (!filename) return DL_HANDLE_LIBC;
+    LOGI("dlopen(\"%s\", 0x%x)", filename, flags);
+
+    so_module *m = so_find_module(filename);
+    if (m) return m;
+
+    if (strstr(filename, "libGLES") != NULL) return DL_HANDLE_GLES;
+    if (strstr(filename, "libEGL") != NULL) return DL_HANDLE_EGL;
+    if (strstr(filename, "libandroid") != NULL) return DL_HANDLE_ANDROID;
+    if (strstr(filename, "libc.so") != NULL || strstr(filename, "libm.so") != NULL ||
+        strstr(filename, "libdl.so") != NULL || strstr(filename, "liblog.so") != NULL) {
+        return DL_HANDLE_LIBC;
+    }
+    if (strstr(filename, "libvulkan") != NULL || strstr(filename, "libOpenSLES") != NULL ||
+        strstr(filename, "libmediandk") != NULL || strstr(filename, "OMX") != NULL ||
+        strstr(filename, "libFirebase") != NULL || strstr(filename, "libBlueDove") != NULL ||
+        strstr(filename, "libAppGuard") != NULL) {
+        g_dlerror_msg = "library disabled/not present on PS Vita";
+        LOGW("dlopen(\"%s\") -> NULL (stubbed/disabled)", filename);
+        return NULL;
+    }
+
+    g_dlerror_msg = "library not found";
+    LOGW("dlopen(\"%s\") -> NULL (unknown)", filename);
+    return NULL;
+}
+
+void *bionic_dlsym(void *handle, const char *symbol) {
+    g_dlerror_msg = NULL;
+    if (!symbol) return NULL;
+
+    if (handle == DL_HANDLE_GLES || handle == DL_HANDLE_EGL) {
+        void *p = egl_shim_get_proc_address(symbol);
+        if (!p) {
+            uintptr_t dp = dynlib_lookup(symbol);
+            p = (void *)dp;
+        }
+        return p;
+    }
+    if (handle == DL_HANDLE_ANDROID || handle == DL_HANDLE_LIBC || handle == NULL || handle == (void *)-1) {
+        if (strcmp(symbol, "getauxval") == 0) return (void *)&bionic_getauxval;
+        uintptr_t dp = dynlib_lookup(symbol);
+        if (dp) return (void *)dp;
+        so_module *il2 = so_find_module("libil2cpp.so");
+        if (il2) {
+            uintptr_t s = so_symbol(il2, symbol);
+            if (s) return (void *)s;
+        }
+        so_module *uni = so_find_module("libunity.so");
+        if (uni) {
+            uintptr_t s = so_symbol(uni, symbol);
+            if (s) return (void *)s;
+        }
+        void *gp = egl_shim_get_proc_address(symbol);
+        if (gp) return gp;
+        LOGW("dlsym(%p, \"%s\") -> NULL", handle, symbol);
+        return NULL;
+    }
+
+    so_module *mod = (so_module *)handle;
+    uintptr_t sym = so_symbol(mod, symbol);
+    if (!sym) {
+        LOGW("dlsym(%s, \"%s\") -> NULL", mod->soname ? mod->soname : "?", symbol);
+    }
+    return (void *)sym;
+}
+
+int bionic_dlclose(void *handle) { (void)handle; return 0; }
+const char *bionic_dlerror(void) {
+    const char *m = g_dlerror_msg;
+    g_dlerror_msg = NULL;
+    return m;
+}
+
+typedef struct {
+    const char *dli_fname;
+    void *dli_fbase;
+    const char *dli_sname;
+    void *dli_saddr;
+} bionic_Dl_info;
+
+int bionic_dladdr(const void *addr, void *info_ptr) {
+    bionic_Dl_info *info = (bionic_Dl_info *)info_ptr;
+    if (info) memset(info, 0, sizeof(*info));
+    so_module *m = so_find_module_by_addr((uintptr_t)addr);
+    if (!m) return 0;
+    if (info) {
+        info->dli_fname = m->soname;
+        info->dli_fbase = (void *)m->load_addr;
+    }
+    return 1;
+}
+
+void bionic_stack_chk_fail(void) {
+    LOGE("FATAL: __stack_chk_fail called from %p", __builtin_return_address(0));
+    sceClibAbort();
+}
+void bionic_abort(void) {
+    LOGE("FATAL: abort() called from %p", __builtin_return_address(0));
+    sceClibAbort();
+}
+void bionic_exit(int status) {
+    LOGE("exit(%d) called from %p", status, __builtin_return_address(0));
+    sceKernelExitProcess(status);
+}
+int bionic_cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {
+    (void)func; (void)arg; (void)dso_handle;
+    return 0;
+}
+void bionic_cxa_finalize(void *dso_handle) { (void)dso_handle; }
+
+void *bionic_gnu_Unwind_Find_exidx(void *pc, int *pcount) {
+    so_module *m = so_find_module_by_addr((uintptr_t)pc);
+    if (m && m->exidx_base && m->exidx_size) {
+        if (pcount) *pcount = (int)(m->exidx_size / 8);
+        return (void *)m->exidx_base;
+    }
+    if (pcount) *pcount = 0;
+    return NULL;
+}
