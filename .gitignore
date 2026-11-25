@@ -1,0 +1,29 @@
+.DS_Store
+.worktrees/
+build/
+build_*/
+extracted/
+
+# Game original assets / binaries
+*.xapk
+*.apk
+*.obb
+*.so
+*.dat
+*.dex
+*.arsc
+
+# Build outputs
+*.vpk
+*.self
+*.velf
+*.o
+*.obj
+*.a
+*.elf
+
+# Logs & temporary captures
+analysis/agy_run.log
+*.log
+analysis/il2cpp_dump/
+analysis/tmp/
