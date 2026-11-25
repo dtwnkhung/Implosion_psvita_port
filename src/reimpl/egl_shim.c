@@ -158,8 +158,9 @@ static GLenum gl_shim_ClientWaitSync(void *sync, GLbitfield flags, uint64_t time
 static void gl_shim_WaitSync(void *sync, GLbitfield flags, uint64_t timeout) { (void)sync; (void)flags; (void)timeout; }
 static void gl_shim_ReadBuffer(GLenum mode) { (void)mode; }
 static void gl_shim_VertexAttribDivisor(GLuint index, GLuint divisor) { (void)index; (void)divisor; }
+static void gl_shim_VertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void *ptr);
 static void gl_shim_VertexAttribIPointer(GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer) {
-    glVertexAttribPointer(index, size, type, GL_FALSE, stride, pointer);
+    gl_shim_VertexAttribPointer(index, size, type, GL_FALSE, stride, pointer);
 }
 static void gl_shim_ProgramBinary(GLuint prog, GLenum fmt, const void *bin, GLsizei len) { (void)prog; (void)fmt; (void)bin; (void)len; }
 static void gl_shim_GetProgramBinary(GLuint prog, GLsizei bufSize, GLsizei *len, GLenum *fmt, void *bin) {
@@ -400,9 +401,20 @@ static void gl_shim_LinkProgram(GLuint program) {
 #define GL_COPY_READ_BUFFER_ES3  0x8F36
 #define GL_COPY_WRITE_BUFFER_ES3 0x8F37
 
+#define MAX_TRACKED_ATTRIBS 16
 static GLuint g_bound_array_buf = 0;
+static GLuint g_bound_ebo = 0;
 static GLuint g_bound_copy_read_buf = 0;
 static GLuint g_bound_copy_write_buf = 0;
+static GLuint g_bound_vao = 0;
+static uint32_t g_attrib_en_mask = 0;
+static GLuint g_attrib_vbo[MAX_TRACKED_ATTRIBS];
+static GLint g_attrib_size[MAX_TRACKED_ATTRIBS];
+static GLenum g_attrib_type[MAX_TRACKED_ATTRIBS];
+static GLboolean g_attrib_norm[MAX_TRACKED_ATTRIBS];
+static GLsizei g_attrib_stride[MAX_TRACKED_ATTRIBS];
+static uintptr_t g_attrib_off[MAX_TRACKED_ATTRIBS];
+static uint32_t g_rebased_draws = 0;
 
 static int is_copy_buf_target(GLenum target) {
     return target == GL_COPY_READ_BUFFER_ES3 || target == GL_COPY_WRITE_BUFFER_ES3;
@@ -416,8 +428,12 @@ static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
     if (bufs) {
         for (GLsizei i = 0; i < n; i++) {
             if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
+            if (bufs[i] == g_bound_ebo) g_bound_ebo = 0;
             if (bufs[i] == g_bound_copy_read_buf) g_bound_copy_read_buf = 0;
             if (bufs[i] == g_bound_copy_write_buf) g_bound_copy_write_buf = 0;
+            for (int a = 0; a < MAX_TRACKED_ATTRIBS; a++) {
+                if (g_attrib_vbo[a] == bufs[i]) g_attrib_vbo[a] = 0;
+            }
         }
     }
     glDeleteBuffers(n, bufs);
@@ -434,6 +450,8 @@ static void gl_shim_BindBuffer(GLenum target, GLuint buf) {
     }
     if (target == GL_ARRAY_BUFFER) {
         g_bound_array_buf = buf;
+    } else if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_vao == 0) {
+        g_bound_ebo = buf;
     }
     glBindBuffer(target, buf);
 }
@@ -1127,8 +1145,129 @@ static void gl_shim_DeleteTextures(GLsizei n, const GLuint *textures) {
     glDeleteTextures(n, textures);
 }
 
+static GLsizei gl_type_bpe(GLenum type) {
+    switch (type) {
+        case GL_BYTE:
+        case GL_UNSIGNED_BYTE:
+            return 1;
+        case GL_SHORT:
+        case GL_UNSIGNED_SHORT:
+        case 0x140B: // GL_HALF_FLOAT
+        case 0x8D61: // GL_HALF_FLOAT_OES
+            return 2;
+        default:
+            return 4;
+    }
+}
+
+static void gl_shim_BindVertexArray(GLuint arr) {
+    g_bound_vao = arr;
+    glBindVertexArray(arr);
+}
+
+static void gl_shim_EnableVertexAttribArray(GLuint index) {
+    if (g_bound_vao == 0 && index < MAX_TRACKED_ATTRIBS) {
+        g_attrib_en_mask |= (1u << index);
+    }
+    glEnableVertexAttribArray(index);
+}
+
+static void gl_shim_DisableVertexAttribArray(GLuint index) {
+    if (g_bound_vao == 0 && index < MAX_TRACKED_ATTRIBS) {
+        g_attrib_en_mask &= ~(1u << index);
+    }
+    glDisableVertexAttribArray(index);
+}
+
+static void gl_shim_VertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void *ptr) {
+    if (g_bound_vao == 0 && index < MAX_TRACKED_ATTRIBS) {
+        g_attrib_vbo[index] = g_bound_array_buf;
+        g_attrib_size[index] = size;
+        g_attrib_type[index] = type;
+        g_attrib_norm[index] = norm;
+        g_attrib_stride[index] = stride;
+        g_attrib_off[index] = (uintptr_t)ptr;
+    }
+    glVertexAttribPointer(index, size, type, norm, stride, ptr);
+}
+
+// Rebase high-index static-batched glDrawElements calls (e.g. Unity static batch VBOs with
+// indices in [6688..63938]) down to [0..imax-imin] by advancing each VBO attribute pointer by
+// imin * stride. Without rebasing, sceGxmSetVertexStream + sceGxmDraw references the full
+// 2 MB VBO range on every draw (~80 draws x 4 streams = ~490 MB/frame), overflowing the GXM/
+// Vita3K per-frame vertex upload ring and causing missing/corrupted geometry (B1).
+static uint16_t *g_rebase_idx_buf = NULL;
+static GLsizei   g_rebase_idx_cap = 0;
+
 static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     ++g_draw_cnt;
+    if (g_bound_vao == 0 && g_bound_ebo != 0 && type == GL_UNSIGNED_SHORT &&
+        count > 0 && count <= 65536 && (g_attrib_en_mask & 1u) != 0) {
+        int all_vbo = 1;
+        uint32_t mask = g_attrib_en_mask;
+        for (int a = 0; a < MAX_TRACKED_ATTRIBS && mask; a++, mask >>= 1) {
+            if ((mask & 1u) && g_attrib_vbo[a] == 0) {
+                all_vbo = 0;
+                break;
+            }
+        }
+        if (all_vbo) {
+            const uint16_t *idxp = (const uint16_t *)glMapBufferRange(
+                GL_ELEMENT_ARRAY_BUFFER, (GLintptr)(uintptr_t)indices,
+                (GLsizeiptr)count * (GLsizeiptr)sizeof(uint16_t), GL_MAP_READ_BIT);
+            if (idxp) {
+                uint16_t imin = 0xFFFFu;
+                for (GLsizei i = 0; i < count; i++) {
+                    if (idxp[i] < imin) imin = idxp[i];
+                }
+                if (imin >= 64) {
+                    if (count > g_rebase_idx_cap) {
+                        uint16_t *nb = (uint16_t *)realloc(g_rebase_idx_buf, (size_t)count * sizeof(uint16_t));
+                        if (nb) {
+                            g_rebase_idx_buf = nb;
+                            g_rebase_idx_cap = count;
+                        }
+                    }
+                    if (g_rebase_idx_buf && count <= g_rebase_idx_cap) {
+                        for (GLsizei i = 0; i < count; i++) {
+                            g_rebase_idx_buf[i] = (uint16_t)(idxp[i] - imin);
+                        }
+                        glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+
+                        uint32_t m = g_attrib_en_mask;
+                        for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
+                            if (m & 1u) {
+                                GLsizei str = g_attrib_stride[a] ? g_attrib_stride[a]
+                                                                 : (g_attrib_size[a] * gl_type_bpe(g_attrib_type[a]));
+                                uintptr_t new_off = g_attrib_off[a] + (uintptr_t)imin * (uintptr_t)str;
+                                glBindBuffer(GL_ARRAY_BUFFER, g_attrib_vbo[a]);
+                                glVertexAttribPointer((GLuint)a, g_attrib_size[a], g_attrib_type[a],
+                                                      g_attrib_norm[a], g_attrib_stride[a], (const void *)new_off);
+                            }
+                        }
+                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+                        glDrawElements(mode, count, GL_UNSIGNED_SHORT, g_rebase_idx_buf);
+                        g_rebased_draws++;
+
+                        // Restore exact GL buffer & attribute bindings
+                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_bound_ebo);
+                        m = g_attrib_en_mask;
+                        for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
+                            if (m & 1u) {
+                                glBindBuffer(GL_ARRAY_BUFFER, g_attrib_vbo[a]);
+                                glVertexAttribPointer((GLuint)a, g_attrib_size[a], g_attrib_type[a],
+                                                      g_attrib_norm[a], g_attrib_stride[a],
+                                                      (const void *)g_attrib_off[a]);
+                            }
+                        }
+                        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
+                        return;
+                    }
+                }
+                glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+            }
+        }
+    }
     glDrawElements(mode, count, type, indices);
 }
 
@@ -1201,6 +1340,10 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glTexSubImage2D") == 0) return (void *)gl_shim_TexSubImage2D;
     if (strcmp(procname, "glDrawElements") == 0) return (void *)gl_shim_DrawElements;
     if (strcmp(procname, "glDrawArrays") == 0) return (void *)gl_shim_DrawArrays;
+    if (strcmp(procname, "glVertexAttribPointer") == 0) return (void *)gl_shim_VertexAttribPointer;
+    if (strcmp(procname, "glEnableVertexAttribArray") == 0) return (void *)gl_shim_EnableVertexAttribArray;
+    if (strcmp(procname, "glDisableVertexAttribArray") == 0) return (void *)gl_shim_DisableVertexAttribArray;
+    if (strcmp(procname, "glBindVertexArray") == 0 || strcmp(procname, "glBindVertexArrayOES") == 0) return (void *)gl_shim_BindVertexArray;
     if (strcmp(procname, "glGetString") == 0) return (void *)gl_shim_GetString;
     if (strcmp(procname, "glGetStringi") == 0) return (void *)gl_shim_GetStringi;
     if (strcmp(procname, "glGetIntegerv") == 0) return (void *)gl_shim_GetIntegerv;
@@ -1247,7 +1390,6 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glTexStorage2DEXT") == 0) return (void *)gl_shim_TexStorage2D;
     if (strcmp(procname, "glTexImage3DOES") == 0) return (void *)gl_shim_TexImage3D;
     if (strcmp(procname, "glTexSubImage3DOES") == 0) return (void *)gl_shim_TexSubImage3D;
-    if (strcmp(procname, "glBindVertexArrayOES") == 0) return (void *)glBindVertexArray;
     if (strcmp(procname, "glGenVertexArraysOES") == 0) return (void *)glGenVertexArrays;
     if (strcmp(procname, "glDeleteVertexArraysOES") == 0) return (void *)glDeleteVertexArrays;
     if (strcmp(procname, "glIsVertexArray") == 0) return (void *)gl_shim_IsVertexArray;

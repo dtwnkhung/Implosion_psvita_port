@@ -12,11 +12,11 @@ An Android → PS Vita loader port of **Implosion: Never Lose Hope** (Rayark, An
 |---|---:|---:|
 | **OS Free LPDDR (`sys_lpddr`)** | `25 MB` | **`77 MB`** (+52 MB, 3.1×) |
 | **OS Free CDRAM (`sys_cdram`)** | `4 MB` | **`48 MB`** (+44 MB, 12×) |
-| **Newlib Heap Reservation / Peak Used** | `264 MB` | `224 MB` / **`98 MB` (Menu), `160 MB` (Ch 1-1)** |
+| **Newlib Heap Reservation / Peak Used** | `264 MB` | `224 MB` / **`98 MB` (Menu), `162 MB` (Ch 1-1)** |
 | **Texture VRAM Saved (`>512px` downscale)** | `0 KB` | **`206,512 KB` (~201.7 MB)** across 63 textures (FBO `RenderTexture` preserved at 1× `960×544`) |
-| **Main Menu Boot (Google Play Games)** | 8s timeout dialog + manual `CANCEL` | **Instant offline `SIGN_IN_REQUIRED` (~18s, 0 timeout)** |
-| **Chapter 1-1 (`L01S01.unity`) FPS** | 46–59 FPS | **52.1–57.6 FPS** (`42/42` shaders, `21/21` programs, 0 errors) |
-| **Audio (`FMOD` → `sceAudioOut`)** | `24 kHz` stereo S16LE, live PCM | **`24 kHz` stereo S16LE, `nonzero=1630/2500`, `peak=23149`, `rc=0`** |
+| **Main Menu Boot (Google Play Games)** | 8s timeout dialog + manual `CANCEL` | **Instant offline `SIGN_IN_REQUIRED` (~18s, 0 timeout, `60.4 FPS` release)** |
+| **Chapter 1-1 (`L01S01.unity`) FPS** | 46–59 FPS | **51.6–56.8 FPS** (`42/42` shaders, `21/21` programs, 0 black bands / 0 corrupt geometry) |
+| **Audio (`FMOD` → `sceAudioOut`)** | `24 kHz` stereo S16LE, live PCM | **`24 kHz` stereo S16LE, `nonzero=1635/2500`, `peak=14719`, `rms=6616`, `rc=0`** |
 | **Guest Crashes / `invalid_access` / OOM** | Shadow-pass `active_write_fb->tex` NULL faults | **0 crashes, 0 `invalid_access`, 0 OOM** |
 
 ---
