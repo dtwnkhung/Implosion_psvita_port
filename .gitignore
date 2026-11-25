@@ -4,6 +4,13 @@ build/
 build_*/
 extracted/
 
+# External cloned repos (built via tools/setup_deps.sh; licenses tracked in third_party/LICENSES.md)
+third_party/vitaGL/
+third_party/kubridge/
+third_party/so_util/
+third_party/soloader-boilerplate/
+third_party/FalsoJNI/
+
 # Game original assets / binaries
 *.xapk
 *.apk
@@ -25,5 +32,6 @@ extracted/
 # Logs & temporary captures
 analysis/agy_run.log
 *.log
+!analysis/verify/*.log
 analysis/il2cpp_dump/
 analysis/tmp/

@@ -16,7 +16,7 @@ Extracted to: `../Implosion_never_lost_hope/extracted/` (untracked, not committe
 | `lib/armeabi-v7a/libmain.so` | 22,476 B | `b40170e1d29e3e2a020acbdf2d4a6ecb801e53962a79ec93de24d8ca996ebf87` | Unencrypted, Unity bootstrap |
 | `lib/armeabi-v7a/libunity.so` | 13,923,948 B | `7fc3e4ae6b0e7f0a9568b4dbf8aa512dd1d18a84f688fca6dd5bd9506bac889d` | Unencrypted, Unity `2018.4.14f1` |
 | `lib/armeabi-v7a/libil2cpp.so` (packed) | 28,234,912 B | `4e3276789ea4315bc865a036e4160093e148aa73aed01ad75717b475a1b794db` | AppGuard-packed ELF |
-| `lib/armeabi-v7a/libil2cpp.so` (unpacked) | 28,234,912 B | `0c8db9ebc479388af9bec72370c13c3f7ce4f1bed4ebab690fcdea66fb1ecec6` | Cleanly unpacked statically |
+| `lib/armeabi-v7a/libil2cpp.so` (unpacked) | 28,234,912 B | `a0dde0adc78d914e2397f0091a354b8694080d40c6b2b4a516ab88e05b474d2a` | Cleanly unpacked statically (626 relocs restored) |
 | `lib/armeabi-v7a/libAppGuard.so` (packed) | 706,485 B | `91b8c36594d3199a95ac711b5cfde91fa721e6adda1a80aae7203f0392d9073b` | AppGuard runtime (NOT loaded on Vita) |
 | `assets/bin/Data/Managed/Metadata/global-metadata.dat` (encrypted) | 7,647,076 B | `42e6bc2d3f5633127b74cd7ddfdc6cf7fe06b6c208b3987391a7b6be1e471a7c` | AppGuard RC4(128K) + XOR `0xAA` |
 | `assets/bin/Data/Managed/Metadata/global-metadata.dat` (decrypted) | 7,647,076 B | `c801fb54186503c71f1ce5a3ca118bb535d0569f66baace1c11fbec76432bdb9` | Valid IL2CPP v24.1 (`0xFAB11BAF`) |

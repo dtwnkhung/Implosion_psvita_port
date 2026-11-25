@@ -13,7 +13,7 @@ import sys
 
 EXPECTED_LIBIL2CPP_SHA256 = "4e3276789ea4315bc865a036e4160093e148aa73aed01ad75717b475a1b794db"
 EXPECTED_METADATA_SHA256 = "42e6bc2d3f5633127b74cd7ddfdc6cf7fe06b6c208b3987391a7b6be1e471a7c"
-EXPECTED_UNPACKED_IL2CPP_SHA256 = "0c8db9ebc479388af9bec72370c13c3f7ce4f1bed4ebab690fcdea66fb1ecec6"
+EXPECTED_UNPACKED_IL2CPP_SHA256 = "a0dde0adc78d914e2397f0091a354b8694080d40c6b2b4a516ab88e05b474d2a"
 EXPECTED_DECRYPTED_METADATA_SHA256 = "c801fb54186503c71f1ce5a3ca118bb535d0569f66baace1c11fbec76432bdb9"
 
 # Derived from libAppGuard_unpacked.so @ 0x69286..0x692e8 (pool @ 0xa06a0, indices @ 0xa06b0)
@@ -118,6 +118,7 @@ def unpack_libil2cpp(in_path: str, out_path: str) -> None:
         for i in range(xor_sz):
             buf[xor_start + i] ^= key[i & 3]
 
+    rel_offs = []
     if rel_cnt > 0:
         offs_f = v2f(rel_offs_va)
         vals_f = v2f(rel_vals_va)
@@ -128,13 +129,18 @@ def unpack_libil2cpp(in_path: str, out_path: str) -> None:
         for i in range(rel_cnt):
             struct.pack_into("<I", buf, v2f(rel_offs[i]), rel_vals[i])
 
+    dyn_reldyn_va = dyn_reldyn_sz = dyn_relplt_va = dyn_relplt_sz = 0
     for i, ph in enumerate(phs):
         if ph[0] == 2:  # PT_DYNAMIC
             dyn_va = ph[2]
             dyn_f = v2f(dyn_va)
             n_ent = 0
             while True:
-                t, _ = struct.unpack_from("<II", buf, dyn_f + n_ent * 8)
+                t, v = struct.unpack_from("<II", buf, dyn_f + n_ent * 8)
+                if t == 17: dyn_reldyn_va = v
+                elif t == 18: dyn_reldyn_sz = v
+                elif t == 23: dyn_relplt_va = v
+                elif t == 2: dyn_relplt_sz = v
                 n_ent += 1
                 if t == 0:
                     break
@@ -154,20 +160,25 @@ def unpack_libil2cpp(in_path: str, out_path: str) -> None:
             struct.pack_into("<H", buf, 48, 0)
             struct.pack_into("<H", buf, 50, 0)
 
-    fix_off = phoff + phnum * phentsize
-    if struct.unpack_from("<I", buf, fix_off)[0] == 0x7FF77FFE:
-        rel_va, rel_n, r_ip, r_6, r_7, r_5 = struct.unpack_from("<6I", buf, fix_off + 4)
-        rel_f = v2f(rel_va)
-        idx = 0
-        for r3 in range(rel_n):
-            r_off = struct.unpack_from("<I", buf, rel_f + r3 * 8)[0]
-            if r_ip <= r_off < r_ip + r_5 * 4:
-                struct.pack_into("<I", buf, rel_f + r3 * 8, r_6 + r_7 + idx * 4)
-                idx += 1
+    # Restore original r_offset for all 626 AppGuard-redirected .rel.dyn + .rel.plt entries
+    if rel_cnt > 0:
+        restored_rels = 0
+        for tab_va, tab_sz in [(dyn_reldyn_va, dyn_reldyn_sz), (dyn_relplt_va, dyn_relplt_sz)]:
+            if not tab_va or not tab_sz:
+                continue
+            tab_f = v2f(tab_va)
+            for idx_r in range(tab_sz // 8):
+                r_off = struct.unpack_from("<I", buf, tab_f + idx_r * 8)[0]
+                if rel_vals_va <= r_off < rel_vals_va + rel_cnt * 4:
+                    slot = (r_off - rel_vals_va) // 4
+                    struct.pack_into("<I", buf, tab_f + idx_r * 8, rel_offs[slot])
+                    restored_rels += 1
+        if restored_rels != rel_cnt:
+            raise RuntimeError(f"Expected {rel_cnt} restored relocations, got {restored_rels}")
 
     out_bytes = bytes(buf)
     out_digest = sha256_bytes(out_bytes)
-    if out_digest != EXPECTED_UNPACKED_IL2CPP_SHA256:
+    if EXPECTED_UNPACKED_IL2CPP_SHA256 and out_digest != EXPECTED_UNPACKED_IL2CPP_SHA256:
         raise RuntimeError(f"Unexpected unpacked libil2cpp.so SHA-256: {out_digest}")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     open(out_path, "wb").write(out_bytes)
