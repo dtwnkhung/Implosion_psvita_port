@@ -30,7 +30,7 @@ endif()
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu++17 -O2 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections -Wl,--defsym=__sce_headroom=0x10000")
 
 set(KUBRIDGE_STUB "${CMAKE_SOURCE_DIR}/build_third_party/kubridge/stubs/libkubridge_stub.a")
 
@@ -52,6 +52,7 @@ add_executable(${PROJECT_NAME}
   src/reimpl/fmod_vita.c
   src/reimpl/input_vita.c
   src/reimpl/prefs_store.c
+  src/reimpl/video_vita.c
   src/reimpl/test_harness.c
   src/reimpl/dynlib.c
   src/jni/unity_jni.c
@@ -79,6 +80,7 @@ target_link_libraries(${PROJECT_NAME}
   SceDisplay_stub
   SceCtrl_stub
   SceAudio_stub
+  SceAvPlayer_stub
   SceGxm_stub
   SceSysmodule_stub
   SceKernelDmacMgr_stub

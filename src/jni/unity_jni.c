@@ -2,6 +2,7 @@
 #include "reimpl/fmod_vita.h"
 #include "reimpl/input_vita.h"
 #include "reimpl/prefs_store.h"
+#include "reimpl/video_vita.h"
 #include "reimpl/logger.h"
 
 #include <FalsoJNI_Impl.h>
@@ -230,6 +231,17 @@ static jobject m_getName(jmethodID id, va_list args) {
     (void)id; (void)args;
     if (fjni_cur_this == input_vita_get_device_obj()) {
         return make_jstr("PS Vita Controller");
+    }
+    uintptr_t a = (uintptr_t)fjni_cur_this;
+    if (a >= (uintptr_t)&g_class_pool[0] && a < (uintptr_t)&g_class_pool[MAX_INTERNED_CLASSES]) {
+        const char *src = (const char *)fjni_cur_this;
+        char dotted[128];
+        size_t i = 0;
+        for (; src[i] && i < sizeof(dotted) - 1; i++) {
+            dotted[i] = (src[i] == '/') ? '.' : src[i];
+        }
+        dotted[i] = '\0';
+        return make_jstr(dotted);
     }
     return make_jstr("com.unity3d.player.UnityPlayer");
 }
@@ -821,6 +833,47 @@ static jobject m_retEmptyStr(jmethodID id, va_list args) {
     return make_jstr("");
 }
 
+// EasyMovieTexture JNI shims (backed by SceAvPlayer + static fallback in video_vita.c)
+static jobject m_vid_init(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_create_obj(); }
+static jint m_vid_initNative(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_init_native(fjni_cur_this); }
+static void m_vid_setSplitOBB(jmethodID id, va_list args) {
+    (void)id;
+    jboolean is_split = (jboolean)va_arg(args, int);
+    jstring jpath = va_arg(args, jstring);
+    const char *p = jpath ? jni->GetStringUTFChars(&jni, jpath, NULL) : NULL;
+    video_vita_set_split_obb(fjni_cur_this, is_split != 0, p);
+    if (jpath && p) jni->ReleaseStringUTFChars(&jni, jpath, (char *)p);
+}
+static void m_vid_setFileName(jmethodID id, va_list args) {
+    (void)id;
+    jstring jfn = va_arg(args, jstring);
+    const char *fn = jfn ? jni->GetStringUTFChars(&jni, jfn, NULL) : NULL;
+    video_vita_set_filename(fjni_cur_this, fn);
+    if (jfn && fn) jni->ReleaseStringUTFChars(&jni, jfn, (char *)fn);
+}
+static jboolean m_vid_load(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_load(fjni_cur_this); }
+static void m_vid_setLooping(jmethodID id, va_list args) { (void)id; video_vita_set_looping(fjni_cur_this, va_arg(args, int)); }
+static jint m_vid_getWidth(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_width(fjni_cur_this); }
+static jint m_vid_getHeight(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_height(fjni_cur_this); }
+static void m_vid_setUnityTex(jmethodID id, va_list args) { (void)id; video_vita_set_unity_texture(fjni_cur_this, va_arg(args, jint)); }
+static void m_vid_setWinSize(jmethodID id, va_list args) { (void)id; (void)args; video_vita_set_window_size(fjni_cur_this); }
+static jboolean m_vid_isUpdateFrame(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_is_update_frame(fjni_cur_this); }
+static void m_vid_updateTex(jmethodID id, va_list args) { (void)id; (void)args; video_vita_update_texture(fjni_cur_this); }
+static jint m_vid_getStatus(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_status(fjni_cur_this); }
+static jint m_vid_getSeekPos(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_seek_pos(fjni_cur_this); }
+static void m_vid_setSeekPos(jmethodID id, va_list args) { (void)id; video_vita_set_seek_pos(fjni_cur_this, va_arg(args, jint)); }
+static void m_vid_play(jmethodID id, va_list args) { (void)id; video_vita_play(fjni_cur_this, va_arg(args, jint)); }
+static void m_vid_pause(jmethodID id, va_list args) { (void)id; (void)args; video_vita_pause(fjni_cur_this); }
+static void m_vid_replay(jmethodID id, va_list args) { (void)id; (void)args; video_vita_replay(fjni_cur_this); }
+static void m_vid_stop(jmethodID id, va_list args) { (void)id; (void)args; video_vita_stop(fjni_cur_this); }
+static void m_vid_reset(jmethodID id, va_list args) { (void)id; (void)args; video_vita_reset(fjni_cur_this); }
+static void m_vid_unload(jmethodID id, va_list args) { (void)id; (void)args; video_vita_unload(fjni_cur_this); }
+static void m_vid_destroy(jmethodID id, va_list args) { (void)id; (void)args; video_vita_destroy(fjni_cur_this); }
+static void m_vid_setNotReady(jmethodID id, va_list args) { (void)id; (void)args; video_vita_set_not_ready(fjni_cur_this); }
+static void m_vid_setVolume(jmethodID id, va_list args) { (void)id; video_vita_set_volume(fjni_cur_this, (float)va_arg(args, double)); }
+static jint m_vid_getDuration(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_duration(fjni_cur_this); }
+static jint m_vid_getSeekPercent(jmethodID id, va_list args) { (void)id; (void)args; return video_vita_get_seek_percent(fjni_cur_this); }
+
 static jint m_ret0_int(jmethodID id, va_list args) { (void)id; (void)args; return 0; }
 static jint m_ret1_int(jmethodID id, va_list args) { (void)id; (void)args; return 1; }
 static jint m_getWidth(jmethodID id, va_list args) { (void)id; (void)args; return 960; }
@@ -1054,6 +1107,32 @@ enum {
     MID_gpg_getEmail,
     MID_gpg_getIdToken,
     MID_retEmptyStr,
+    MID_vid_init,
+    MID_vid_initNative,
+    MID_vid_setSplitOBB,
+    MID_vid_setFileName,
+    MID_vid_load,
+    MID_vid_setLooping,
+    MID_vid_getWidth,
+    MID_vid_getHeight,
+    MID_vid_setUnityTex,
+    MID_vid_setWinSize,
+    MID_vid_isUpdateFrame,
+    MID_vid_updateTex,
+    MID_vid_getStatus,
+    MID_vid_getSeekPos,
+    MID_vid_setSeekPos,
+    MID_vid_play,
+    MID_vid_pause,
+    MID_vid_replay,
+    MID_vid_stop,
+    MID_vid_reset,
+    MID_vid_unload,
+    MID_vid_destroy,
+    MID_vid_setNotReady,
+    MID_vid_setVolume,
+    MID_vid_getDuration,
+    MID_vid_getSeekPercent,
 };
 
 enum {
@@ -1340,6 +1419,33 @@ NameToMethodID nameToMethodId[] = {
     { MID_gpg_getEmail, "getEmail", METHOD_TYPE_OBJECT },
     { MID_gpg_getIdToken, "getIdToken", METHOD_TYPE_OBJECT },
     { MID_retEmptyStr, "_retEmptyStr", METHOD_TYPE_OBJECT },
+    { MID_retFalse, "isArray", METHOD_TYPE_BOOLEAN },
+    { MID_vid_init, "com/EasyMovieTexture/EasyMovieTexture/<init>", METHOD_TYPE_OBJECT },
+    { MID_vid_initNative, "InitNative", METHOD_TYPE_INT },
+    { MID_vid_setSplitOBB, "SetSplitOBB", METHOD_TYPE_VOID },
+    { MID_vid_setFileName, "NDK_SetFileName", METHOD_TYPE_VOID },
+    { MID_vid_load, "vid_Load", METHOD_TYPE_BOOLEAN },
+    { MID_vid_setLooping, "SetLooping", METHOD_TYPE_VOID },
+    { MID_vid_getWidth, "GetVideoWidth", METHOD_TYPE_INT },
+    { MID_vid_getHeight, "GetVideoHeight", METHOD_TYPE_INT },
+    { MID_vid_setUnityTex, "SetUnityTexture", METHOD_TYPE_VOID },
+    { MID_vid_setWinSize, "SetWindowSize", METHOD_TYPE_VOID },
+    { MID_vid_isUpdateFrame, "IsUpdateFrame", METHOD_TYPE_BOOLEAN },
+    { MID_vid_updateTex, "UpdateVideoTexture", METHOD_TYPE_VOID },
+    { MID_vid_getStatus, "GetStatus", METHOD_TYPE_INT },
+    { MID_vid_getSeekPos, "GetSeekPosition", METHOD_TYPE_INT },
+    { MID_vid_setSeekPos, "SetSeekPosition", METHOD_TYPE_VOID },
+    { MID_vid_play, "Play", METHOD_TYPE_VOID },
+    { MID_vid_pause, "Pause", METHOD_TYPE_VOID },
+    { MID_vid_replay, "RePlay", METHOD_TYPE_VOID },
+    { MID_vid_stop, "Stop", METHOD_TYPE_VOID },
+    { MID_vid_reset, "Reset", METHOD_TYPE_VOID },
+    { MID_vid_unload, "UnLoad", METHOD_TYPE_VOID },
+    { MID_vid_destroy, "Destroy", METHOD_TYPE_VOID },
+    { MID_vid_setNotReady, "SetNotReady", METHOD_TYPE_VOID },
+    { MID_vid_setVolume, "SetVolume", METHOD_TYPE_VOID },
+    { MID_vid_getDuration, "GetDuration", METHOD_TYPE_INT },
+    { MID_vid_getSeekPercent, "GetCurrentSeekPercent", METHOD_TYPE_INT },
 };
 
 MethodsBoolean methodsBoolean[] = {
@@ -1364,6 +1470,8 @@ MethodsBoolean methodsBoolean[] = {
     { MID_isSustainedPerformanceModeSupported, m_retFalse },
     { MID_fmod_isRunning, m_fmod_isRunning },
     { MID_hasSystemFeature, m_hasSystemFeature },
+    { MID_vid_load, m_vid_load },
+    { MID_vid_isUpdateFrame, m_vid_isUpdateFrame },
 };
 MethodsByte methodsByte[] = { { 0, NULL } };
 MethodsChar methodsChar[] = { { 0, NULL } };
@@ -1424,6 +1532,13 @@ MethodsInt methodsInt[] = {
     { MID_ke_getUnicodeChar, m_ret0_int },
     { MID_system_identityHashCode, m_ret1_int },
     { MID_gpg_getStatusCode, m_gpg_getStatusCode },
+    { MID_vid_initNative, m_vid_initNative },
+    { MID_vid_getWidth, m_vid_getWidth },
+    { MID_vid_getHeight, m_vid_getHeight },
+    { MID_vid_getStatus, m_vid_getStatus },
+    { MID_vid_getSeekPos, m_vid_getSeekPos },
+    { MID_vid_getDuration, m_vid_getDuration },
+    { MID_vid_getSeekPercent, m_vid_getSeekPercent },
 };
 MethodsLong methodsLong[] = {
     { MID_getLong, m_ret0_long },
@@ -1538,6 +1653,7 @@ MethodsObject methodsObject[] = {
     { MID_gpg_getEmail, m_retEmptyStr },
     { MID_gpg_getIdToken, m_retEmptyStr },
     { MID_retEmptyStr, m_retEmptyStr },
+    { MID_vid_init, m_vid_init },
 };
 MethodsShort methodsShort[] = { { 0, NULL } };
 MethodsVoid methodsVoid[] = {
@@ -1577,6 +1693,22 @@ MethodsVoid methodsVoid[] = {
     { MID_fmod_close, m_fmod_close },
     { MID_fmod_stopRecord, m_nop_void },
     { MID_gpg_setResultCallback, m_gpg_setResultCallback },
+    { MID_vid_setSplitOBB, m_vid_setSplitOBB },
+    { MID_vid_setFileName, m_vid_setFileName },
+    { MID_vid_setLooping, m_vid_setLooping },
+    { MID_vid_setUnityTex, m_vid_setUnityTex },
+    { MID_vid_setWinSize, m_vid_setWinSize },
+    { MID_vid_updateTex, m_vid_updateTex },
+    { MID_vid_setSeekPos, m_vid_setSeekPos },
+    { MID_vid_play, m_vid_play },
+    { MID_vid_pause, m_vid_pause },
+    { MID_vid_replay, m_vid_replay },
+    { MID_vid_stop, m_vid_stop },
+    { MID_vid_reset, m_vid_reset },
+    { MID_vid_unload, m_vid_unload },
+    { MID_vid_destroy, m_vid_destroy },
+    { MID_vid_setNotReady, m_vid_setNotReady },
+    { MID_vid_setVolume, m_vid_setVolume },
 };
 
 NameToFieldID nameToFieldId[] = {
@@ -1855,6 +1987,7 @@ static jobject my_CallObjectMethodA(JNIEnv *env, jobject obj, jmethodID mid, con
 }
 
 static jint my_CallIntMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jvalue *args) {
+    if ((intptr_t)mid == MID_vid_initNative) return video_vita_init_native(obj);
     if ((intptr_t)mid == MID_me_getPointerId && args) return input_vita_me_get_pointer_id(obj, args[0].i);
     if ((intptr_t)mid == MID_me_getToolType && args) return input_vita_me_get_tool_type(obj, args[0].i);
     if ((intptr_t)mid == MID_getInt && args && obj == (jobject)&g_obj_prefs) {
@@ -1913,6 +2046,25 @@ static void my_CallVoidMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jv
         gpg_invoke_result_cb(args[0].l);
         return;
     }
+    if ((intptr_t)mid == MID_vid_setSplitOBB && args) {
+        jstring jp = (jstring)args[1].l;
+        const char *p = jp ? jni->GetStringUTFChars(&jni, jp, NULL) : NULL;
+        video_vita_set_split_obb(obj, args[0].z != 0, p);
+        if (jp && p) jni->ReleaseStringUTFChars(&jni, jp, (char *)p);
+        return;
+    }
+    if ((intptr_t)mid == MID_vid_setFileName && args) {
+        jstring jfn = (jstring)args[0].l;
+        const char *fn = jfn ? jni->GetStringUTFChars(&jni, jfn, NULL) : NULL;
+        video_vita_set_filename(obj, fn);
+        if (jfn && fn) jni->ReleaseStringUTFChars(&jni, jfn, (char *)fn);
+        return;
+    }
+    if ((intptr_t)mid == MID_vid_setLooping && args) { video_vita_set_looping(obj, args[0].z != 0); return; }
+    if ((intptr_t)mid == MID_vid_setUnityTex && args) { video_vita_set_unity_texture(obj, args[0].i); return; }
+    if ((intptr_t)mid == MID_vid_setSeekPos && args) { video_vita_set_seek_pos(obj, args[0].i); return; }
+    if ((intptr_t)mid == MID_vid_play && args) { video_vita_play(obj, args[0].i); return; }
+    if ((intptr_t)mid == MID_vid_setVolume && args) { video_vita_set_volume(obj, args[0].f); return; }
     orig_CallVoidMethodA(env, obj, mid, args);
 }
 
@@ -1947,6 +2099,13 @@ static jclass my_GetObjectClass(JNIEnv *env, jobject obj) {
     if (input_vita_is_key_event(obj))    return intern_class("android/view/KeyEvent");
     if (obj == input_vita_get_device_obj()) return intern_class("android/view/InputDevice");
     if (input_vita_is_motion_range(obj)) return intern_class("android/view/InputDevice$MotionRange");
+    if (video_vita_is_player_obj(obj))   return intern_class("com/EasyMovieTexture/EasyMovieTexture");
+    {
+        uintptr_t a = (uintptr_t)obj;
+        if (a >= (uintptr_t)&g_class_pool[0] && a < (uintptr_t)&g_class_pool[MAX_INTERNED_CLASSES]) {
+            return intern_class("java/lang/Class");
+        }
+    }
     return intern_class("java/lang/Object");
 }
 
@@ -2028,7 +2187,35 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
         if (strcmp(name, "stopAudioRecord") == 0) return (jmethodID)(intptr_t)MID_fmod_stopRecord;
     }
     if (cname && strstr(cname, "EasyMovieTexture") != NULL && name) {
-        if (strcmp(name, "<init>") == 0) return (jmethodID)(intptr_t)MID_obj_init;
+        if (strcmp(name, "<init>") == 0) return (jmethodID)(intptr_t)MID_vid_init;
+        if (strcmp(name, "getClass") == 0 || strcmp(name, "toString") == 0 || strcmp(name, "equals") == 0) {
+            return orig_GetMethodID(env, clazz, name, sig);
+        }
+        if (strcmp(name, "InitNative") == 0) return (jmethodID)(intptr_t)MID_vid_initNative;
+        if (strcmp(name, "SetSplitOBB") == 0) return (jmethodID)(intptr_t)MID_vid_setSplitOBB;
+        if (strcmp(name, "NDK_SetFileName") == 0) return (jmethodID)(intptr_t)MID_vid_setFileName;
+        if (strcmp(name, "Load") == 0) return (jmethodID)(intptr_t)MID_vid_load;
+        if (strcmp(name, "SetLooping") == 0) return (jmethodID)(intptr_t)MID_vid_setLooping;
+        if (strcmp(name, "GetVideoWidth") == 0) return (jmethodID)(intptr_t)MID_vid_getWidth;
+        if (strcmp(name, "GetVideoHeight") == 0) return (jmethodID)(intptr_t)MID_vid_getHeight;
+        if (strcmp(name, "SetUnityTexture") == 0) return (jmethodID)(intptr_t)MID_vid_setUnityTex;
+        if (strcmp(name, "SetWindowSize") == 0) return (jmethodID)(intptr_t)MID_vid_setWinSize;
+        if (strcmp(name, "IsUpdateFrame") == 0) return (jmethodID)(intptr_t)MID_vid_isUpdateFrame;
+        if (strcmp(name, "UpdateVideoTexture") == 0) return (jmethodID)(intptr_t)MID_vid_updateTex;
+        if (strcmp(name, "GetStatus") == 0) return (jmethodID)(intptr_t)MID_vid_getStatus;
+        if (strcmp(name, "GetSeekPosition") == 0) return (jmethodID)(intptr_t)MID_vid_getSeekPos;
+        if (strcmp(name, "SetSeekPosition") == 0) return (jmethodID)(intptr_t)MID_vid_setSeekPos;
+        if (strcmp(name, "Play") == 0) return (jmethodID)(intptr_t)MID_vid_play;
+        if (strcmp(name, "Pause") == 0) return (jmethodID)(intptr_t)MID_vid_pause;
+        if (strcmp(name, "RePlay") == 0) return (jmethodID)(intptr_t)MID_vid_replay;
+        if (strcmp(name, "Stop") == 0) return (jmethodID)(intptr_t)MID_vid_stop;
+        if (strcmp(name, "Reset") == 0) return (jmethodID)(intptr_t)MID_vid_reset;
+        if (strcmp(name, "UnLoad") == 0) return (jmethodID)(intptr_t)MID_vid_unload;
+        if (strcmp(name, "Destroy") == 0) return (jmethodID)(intptr_t)MID_vid_destroy;
+        if (strcmp(name, "SetNotReady") == 0) return (jmethodID)(intptr_t)MID_vid_setNotReady;
+        if (strcmp(name, "SetVolume") == 0) return (jmethodID)(intptr_t)MID_vid_setVolume;
+        if (strcmp(name, "GetDuration") == 0) return (jmethodID)(intptr_t)MID_vid_getDuration;
+        if (strcmp(name, "GetCurrentSeekPercent") == 0) return (jmethodID)(intptr_t)MID_vid_getSeekPercent;
         if (sig && strstr(sig, ")V")) return (jmethodID)(intptr_t)MID_nopVoid;
         if (sig && strstr(sig, ")I")) return (jmethodID)(intptr_t)MID_retZeroInt;
         if (sig && strstr(sig, ")Z")) return (jmethodID)(intptr_t)MID_retFalse;

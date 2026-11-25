@@ -26,7 +26,15 @@
 ## M6 – Feedback máy thật (2026-11-25)
 - **H1 – Thiếu icon/LiveArea**: **PENDING_HW_TEST** (đã tạo script `tools/make_livearea.py` sinh đầy đủ `sce_sys/icon0.png` 128×128, `pic0.png` 960×544, `livearea/contents/bg.png` 840×500, `startup.png` 280×158 dạng PNG 8-bit indexed colormap + `template.xml` vào `build_vita/sce_sys/` lúc build, đóng gói tự động vào `implosion_vita.vpk` với `TITLE`/`STITLE="Implosion"`; chờ xác nhận hiển thị bubble & LiveArea trên máy PS Vita thật)
 - **H2 – Shader load lâu, màn đen không có tiến độ**: OPEN
-- **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: OPEN
+- **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: **PENDING_HW_TEST** (đã triển khai backend phát video phần cứng `SceAvPlayer` + dự phòng khung tĩnh cho `EasyMovieTexture` / `libBlueDoveMediaRender.so`; chờ xác nhận trên máy PS Vita thật để đóng `FIXED`)
+  - **Nguyên nhân gốc**:
+    1. `src/jni/unity_jni.c`: Catch-all `EasyMovieTexture` trong `my_GetMethodID` trả `MID_retNullObj` cho cả `Object.getClass()`, và `m_getName()` không trả tên lớp thực từ `g_class_pool`, khiến `UnityEngine._AndroidJNIHelper.GetSignature(object)` ném `NullReferenceException` ngay trong `MediaPlayerCtrl.InitPlayer()` trước khi kịp nạp video.
+    2. `src/reimpl/bionic_sys.c`: `libBlueDoveMediaRender.so` (`InitNDK`, `EasyMovieTextureRender` eventID `7000 + id*10 + op`) bị stub rỗng nên video không được nạp hay cập nhật texture.
+  - **Cách sửa (thuần shim nền tảng, 0 hook IL2CPP)**:
+    - Thêm `src/reimpl/video_vita.{h,c}` dùng `SceAvPlayer` (`SCE_SYSMODULE_AVPLAYER`) với `SceAvPlayerMemReplacement` (CDRAM/phycont tracking) và `SceAvPlayerFileReplacement`: ưu tiên nạp MP4 đã transcode `512×288` H.264 Baseline L3.0 trong `ux0:data/implosion/movie_vita/` (qua `tools/transcode_movies.py`), hoặc đọc trực tiếp zero-copy 31 file `.mp4` STORED (`compress_type=0`) từ bên trong file OBB, kèm luồng âm thanh `sceAudioOut` tạm cho cutscene và dự phòng ảnh nền tĩnh `titlescreen_bg.vbg` (không bao giờ màn đen) / auto-END an toàn cho cutscene.
+    - Chuyển đổi nhanh NV12→RGBA8888 (2 pixel/vòng lặp, lật trục Y chuẩn Unity GL) và upload vào Unity `Texture2D` qua `egl_shim_upload_video_rgba` (bảo toàn nguyên trạng `GL_ACTIVE_TEXTURE`/`GL_TEXTURE_BINDING_2D`).
+    - Thêm `-Wl,--defsym=__sce_headroom=0x10000` trong `CMakeLists.txt` tránh lỗi chồng segment `vita-elf-create`.
+  - **Kiểm chứng hồi quy Vita3K** ([m6_h3_v3k_live_f1.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h3_v3k_live_f1.png), [m6_h3_v3k_live_f2.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h3_v3k_live_f2.png), [m6_h3_v3k_live.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h3_v3k_live.log)): 0 `NullReferenceException` trong `MediaPlayerCtrl`; `SceAvPlayer` giải mã trực tiếp `titlescreen.mp4` (`512×288`) và upload liên tục vào `glTex=83` ở `~58 FPS`, chỉ tốn `2 MB` CDRAM (`48 MB → 46 MB`), 2 khung hình menu động khác MD5 (`nonblack=96.3% / 98.5%`).
 - **H4 – FPS tụt mạnh trong gameplay trên máy thật**: OPEN
 - **H5 – ×/○/□/△/SELECT/START đều mở menu**: **PENDING_HW_TEST** (đã sửa nguyên nhân gốc & kiểm chứng hồi quy trên Vita3K; chờ xác nhận trên máy PS Vita thật để đóng `FIXED`)
   - **Nguyên nhân gốc**:

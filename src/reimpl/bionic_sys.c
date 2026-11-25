@@ -1,6 +1,7 @@
 #include "reimpl/bionic_sys.h"
 #include "reimpl/dynlib.h"
 #include "reimpl/egl_shim.h"
+#include "reimpl/video_vita.h"
 #include "reimpl/logger.h"
 #include "loader/so_util.h"
 
@@ -335,7 +336,10 @@ void *bionic_dlsym(void *handle, const char *symbol) {
 
     if (handle == DL_HANDLE_BLUEDOVE) {
         if (strcmp(symbol, "EasyMovieTextureRender") == 0) {
-            return (void *)&bd_get_render_event_func;
+            return (void *)&video_vita_get_render_event_func;
+        }
+        if (strcmp(symbol, "InitNDK") == 0) {
+            return (void *)&video_vita_init_ndk;
         }
         static int bd_log = 0;
         if (++bd_log <= 10) {
