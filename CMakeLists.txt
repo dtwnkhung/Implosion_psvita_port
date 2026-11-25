@@ -1,0 +1,92 @@
+cmake_minimum_required(VERSION 3.16)
+
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  if(DEFINED ENV{VITASDK})
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "VitaSDK toolchain")
+  else()
+    message(FATAL_ERROR "VITASDK environment variable is not set")
+  endif()
+endif()
+
+project(implosion_vita C CXX)
+include("${VITASDK}/share/vita.cmake" REQUIRED)
+
+set(VITA_APP_NAME "Implosion")
+set(VITA_TITLEID  "IMPL00001")
+set(VITA_VERSION  "00.01")
+set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12")
+
+add_definitions(
+  -D_GNU_SOURCE
+  -D__POSIX_VISIBLE=999999
+  -DFALSOJNI_DEBUGLEVEL=2
+  -DDATA_PATH="ux0:data/implosion/"
+)
+
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -std=gnu++17 -O2 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
+
+set(KUBRIDGE_STUB "${CMAKE_SOURCE_DIR}/build_third_party/kubridge/stubs/libkubridge_stub.a")
+
+if(NOT EXISTS "${KUBRIDGE_STUB}")
+  message(FATAL_ERROR "Missing kubridge stub. Run tools/setup_deps.sh first.")
+endif()
+
+add_executable(${PROJECT_NAME}
+  src/main.c
+  src/loader/so_util.c
+  src/reimpl/logger.c
+  src/reimpl/bionic_errno.c
+  src/reimpl/bionic_io.c
+  src/reimpl/bionic_pthread.c
+  src/reimpl/bionic_sys.c
+  src/reimpl/android_ndk.c
+  src/reimpl/egl_shim.c
+  src/reimpl/dynlib.c
+  src/jni/unity_jni.c
+  third_party/falso_jni/FalsoJNI.c
+  third_party/falso_jni/FalsoJNI_ImplBridge.c
+  third_party/falso_jni/FalsoJNI_Logger.c
+  third_party/falso_jni/converter.c
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE
+  ${CMAKE_SOURCE_DIR}/src
+  ${CMAKE_SOURCE_DIR}/third_party/falso_jni
+  ${CMAKE_SOURCE_DIR}/third_party/kubridge_inc
+)
+
+target_link_libraries(${PROJECT_NAME}
+  vitaGL
+  "${KUBRIDGE_STUB}"
+  vitashark
+  SceShaccCgExt
+  mathneon
+  stdc++
+  z
+  -Wl,--whole-archive pthread -Wl,--no-whole-archive
+  SceDisplay_stub
+  SceCtrl_stub
+  SceAudio_stub
+  SceGxm_stub
+  SceSysmodule_stub
+  SceKernelDmacMgr_stub
+  SceTouch_stub
+  SceAppMgr_stub
+  SceAppUtil_stub
+  SceCommonDialog_stub
+  ScePower_stub
+  SceRtc_stub
+  SceNet_stub
+  SceNetCtl_stub
+  SceLibKernel_stub
+  SceShaccCg_stub_weak
+  taihen_stub
+  m
+)
+
+vita_create_self(${PROJECT_NAME}.self ${PROJECT_NAME} UNSAFE NOASLR)
+vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} ${PROJECT_NAME}.self
+  VERSION ${VITA_VERSION}
+  NAME ${VITA_APP_NAME}
+)
