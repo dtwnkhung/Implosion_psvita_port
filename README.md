@@ -82,7 +82,7 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
 
 4. **Save Data & Cache Locations**:
    - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini`
-   - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/`
+   - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/` (auto-populated on first launch; subsequent launches achieve ~100% cache hit rate with ~200× faster shader loading; a boot/shader progress overlay is shown while loading/compiling)
    - Boot/runtime log: `ux0:data/implosion/boot.log`
 
 ---

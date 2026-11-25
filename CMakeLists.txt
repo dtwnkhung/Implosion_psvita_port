@@ -53,6 +53,7 @@ add_executable(${PROJECT_NAME}
   src/reimpl/input_vita.c
   src/reimpl/prefs_store.c
   src/reimpl/video_vita.c
+  src/reimpl/vita_overlay.c
   src/reimpl/test_harness.c
   src/reimpl/dynlib.c
   src/jni/unity_jni.c

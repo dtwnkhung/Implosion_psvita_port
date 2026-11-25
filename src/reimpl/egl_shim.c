@@ -1,5 +1,6 @@
 #include "reimpl/egl_shim.h"
 #include "reimpl/glsl3_to_100.h"
+#include "reimpl/vita_overlay.h"
 #include "reimpl/logger.h"
 #include "reimpl/test_harness.h"
 
@@ -12,12 +13,15 @@
 #include <psp2/kernel/sysmem.h>
 
 static int g_vgl_inited = 0;
+static int g_unity_gl_started = 0;
+static uint64_t g_boot_start_us = 0;
 static EGLContext g_cur_ctx = (EGLContext)0x5151;
 static EGLSurface g_cur_surf = (EGLSurface)0x5252;
 
 void egl_shim_ensure_vgl_init(void) {
     if (g_vgl_inited) return;
     g_vgl_inited = 1;
+    g_boot_start_us = sceKernelGetProcessTimeWide();
     mkdir("ux0:data", 0777);
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
@@ -35,11 +39,13 @@ void egl_shim_ensure_vgl_init(void) {
         SCE_GXM_MULTISAMPLE_NONE
     );
     LOGI("vitaGL initialized: renderer=\"%s\"", (const char *)glGetString(GL_RENDERER));
-    // Prime display swapchain once on main thread so Vita3K/GXM display queue is active
-    // before Unity's worker thread begins rendering.
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    vglSwapBuffers(GL_FALSE);
+    vita_overlay_init();
+    vita_overlay_draw_boot_screen(0.04f, "INITIALIZING GRAPHICS", "VITAGL + SHADER CACHE", NULL);
+}
+
+void egl_shim_boot_progress(float progress01, const char *stage, const char *detail) {
+    if (!g_vgl_inited || g_unity_gl_started) return;
+    vita_overlay_draw_boot_screen(progress01, stage, detail, NULL);
 }
 
 // Report OpenGL ES 3.0 so Unity 2018.4 loads platform-9 (#version 300 es) shaders!
@@ -235,8 +241,31 @@ static void gl_shim_GenDummy(GLsizei n, GLuint *ids) {
 static uint32_t g_shader_src_cnt = 0;
 static uint32_t g_shader_cmp_cnt = 0;
 static uint32_t g_prog_link_cnt  = 0;
+static uint32_t g_shader_cache_hits = 0;
+static uint32_t g_shader_cache_misses = 0;
+static uint64_t g_shader_link_total_us = 0;
+static uint64_t g_last_shader_ovl_us = 0;
 static uint32_t g_draw_cnt       = 0;
 static uint32_t g_swap_cnt       = 0;
+
+// Shadowed Unity GL state for 100% non-destructive overlay rendering
+static GLuint  g_st_program    = 0;
+static GLuint  g_st_draw_fbo   = 0;
+static GLint   g_st_vp_x = 0, g_st_vp_y = 0;
+static GLsizei g_st_vp_w = 960, g_st_vp_h = 544;
+static GLint   g_st_sc_x = 0, g_st_sc_y = 0;
+static GLsizei g_st_sc_w = 960, g_st_sc_h = 544;
+static uint8_t g_st_scissor_en = 0;
+static uint8_t g_st_depth_en   = 0;
+static uint8_t g_st_depth_mask = 1;
+static uint8_t g_st_cull_en    = 0;
+static uint8_t g_st_blend_en   = 0;
+static uint8_t g_st_stencil_en = 0;
+static uint8_t g_st_color_mask[4] = { 1, 1, 1, 1 };
+static GLenum  g_st_blend_src_rgb = GL_ONE, g_st_blend_dst_rgb = GL_ZERO;
+static GLenum  g_st_blend_src_a   = GL_ONE, g_st_blend_dst_a   = GL_ZERO;
+
+static void capture_overlay_state(VitaOverlaySavedState *out);
 
 #define MAX_TRACKED_SHADERS 2048
 static GLenum g_shader_types[MAX_TRACKED_SHADERS];
@@ -373,28 +402,52 @@ static void gl_shim_LinkProgram(GLuint program) {
         }
     }
 
+    uint64_t t0 = sceKernelGetProcessTimeWide();
     glLinkProgram(program);
+    uint64_t dt_us = sceKernelGetProcessTimeWide() - t0;
+    g_shader_link_total_us += dt_us;
+    int is_miss = (dt_us >= 25000ULL) ? 1 : 0; // >=25ms indicates fresh SceShaccCg compile vs GXP cache hit
+    if (is_miss) g_shader_cache_misses++; else g_shader_cache_hits++;
+
     GLint ok = 0;
     glGetProgramiv(program, GL_LINK_STATUS, &ok);
     if (!ok) {
         char logbuf[512] = {0};
         glGetProgramInfoLog(program, sizeof(logbuf) - 1, NULL, logbuf);
-        LOGW("[GL] glLinkProgram #%u (prog=%u) FAILED: %.450s", idx, program, logbuf);
-    } else if (idx <= 10) {
-        GLuint shads[4] = {0};
-        GLsizei scnt = 0;
-        glGetAttachedShaders(program, 4, &scnt, shads);
-        LOGI("[GL] glLinkProgram #%u (prog=%u) OK (attached=%d)", idx, program, (int)scnt);
-        for (GLsizei i = 0; i < scnt; i++) {
-            GLint sok = 0, stype = 0;
-            glGetShaderiv(shads[i], GL_COMPILE_STATUS, &sok);
-            glGetShaderiv(shads[i], GL_SHADER_TYPE, &stype);
-            char slog[512] = {0};
-            GLsizei slen = 0;
-            glGetShaderInfoLog(shads[i], sizeof(slog) - 1, &slen, slog);
-            LOGI("[GL]   shader=%u type=0x%x compile_status=%d log(%d)=\"%.300s\"",
-                 shads[i], (unsigned)stype, (int)sok, (int)slen, slog);
+        LOGW("[GL] glLinkProgram #%u (prog=%u) FAILED (%.1fms): %.450s", idx, program, (double)dt_us / 1000.0, logbuf);
+    } else {
+        if (is_miss || idx <= 12 || (idx % 10) == 0) {
+            LOGI("[SHADER] link #%u (prog=%u) dt=%.1fms (%s, hits=%u, misses=%u, total=%.1fms)",
+                 idx, program, (double)dt_us / 1000.0, is_miss ? "MISS" : "HIT",
+                 g_shader_cache_hits, g_shader_cache_misses, (double)g_shader_link_total_us / 1000.0);
         }
+        if (idx <= 6) {
+            GLuint shads[4] = {0};
+            GLsizei scnt = 0;
+            glGetAttachedShaders(program, 4, &scnt, shads);
+            LOGI("[GL] glLinkProgram #%u (prog=%u) OK (attached=%d)", idx, program, (int)scnt);
+        }
+    }
+
+    // Update visible loading/shader progress overlay on the GL thread
+    uint64_t now = sceKernelGetProcessTimeWide();
+    if (g_swap_cnt == 0) {
+        if (is_miss || idx <= 4 || (now - g_last_shader_ovl_us) >= 150000ULL) {
+            VitaOverlaySavedState st;
+            capture_overlay_state(&st);
+            char detail[96];
+            snprintf(detail, sizeof(detail), "SHADERS: %u  (CACHED: %u  COMPILED: %u)",
+                     (unsigned)idx, (unsigned)g_shader_cache_hits, (unsigned)g_shader_cache_misses);
+            float p = 0.84f + 0.14f * ((float)(idx < 8 ? idx : 8) / 8.0f);
+            vita_overlay_draw_boot_screen(p, "COMPILING SHADERS", detail, &st);
+            g_last_shader_ovl_us = now;
+        }
+    } else if (is_miss && (now - g_last_shader_ovl_us) >= 200000ULL) {
+        VitaOverlaySavedState st;
+        capture_overlay_state(&st);
+        vita_overlay_draw_shader_banner(idx, g_shader_cache_hits, g_shader_cache_misses,
+                                        (uint32_t)(dt_us / 1000ULL), &st);
+        g_last_shader_ovl_us = now;
     }
 }
 
@@ -1064,7 +1117,93 @@ static GLenum gl_shim_CheckFramebufferStatus(GLenum target) {
 }
 static void gl_shim_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
     if (g_draw_cnt < 5) LOGI("[GL] glViewport(%d, %d, %d, %d)", (int)x, (int)y, (int)w, (int)h);
+    g_st_vp_x = x; g_st_vp_y = y; g_st_vp_w = w; g_st_vp_h = h;
     glViewport(x, y, w, h);
+}
+static void gl_shim_Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    g_st_sc_x = x; g_st_sc_y = y; g_st_sc_w = w; g_st_sc_h = h;
+    glScissor(x, y, w, h);
+}
+static void gl_shim_UseProgram(GLuint prog) {
+    g_st_program = prog;
+    glUseProgram(prog);
+}
+static void gl_shim_BindFramebuffer(GLenum target, GLuint fb) {
+    if (target == GL_FRAMEBUFFER || target == 0x8CA9 /* GL_DRAW_FRAMEBUFFER */) {
+        g_st_draw_fbo = fb;
+    }
+    glBindFramebuffer(target, fb);
+}
+static void gl_shim_Enable(GLenum cap) {
+    switch (cap) {
+        case GL_SCISSOR_TEST: g_st_scissor_en = 1; break;
+        case GL_DEPTH_TEST:   g_st_depth_en   = 1; break;
+        case GL_CULL_FACE:    g_st_cull_en    = 1; break;
+        case GL_BLEND:        g_st_blend_en   = 1; break;
+        case GL_STENCIL_TEST: g_st_stencil_en = 1; break;
+        default: break;
+    }
+    glEnable(cap);
+}
+static void gl_shim_Disable(GLenum cap) {
+    switch (cap) {
+        case GL_SCISSOR_TEST: g_st_scissor_en = 0; break;
+        case GL_DEPTH_TEST:   g_st_depth_en   = 0; break;
+        case GL_CULL_FACE:    g_st_cull_en    = 0; break;
+        case GL_BLEND:        g_st_blend_en   = 0; break;
+        case GL_STENCIL_TEST: g_st_stencil_en = 0; break;
+        default: break;
+    }
+    glDisable(cap);
+}
+static void gl_shim_DepthMask(GLboolean flag) {
+    g_st_depth_mask = flag ? 1 : 0;
+    glDepthMask(flag);
+}
+static void gl_shim_ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
+    g_st_color_mask[0] = r ? 1 : 0;
+    g_st_color_mask[1] = g ? 1 : 0;
+    g_st_color_mask[2] = b ? 1 : 0;
+    g_st_color_mask[3] = a ? 1 : 0;
+    glColorMask(r, g, b, a);
+}
+static void gl_shim_BlendFunc(GLenum sfactor, GLenum dfactor) {
+    g_st_blend_src_rgb = g_st_blend_src_a = sfactor;
+    g_st_blend_dst_rgb = g_st_blend_dst_a = dfactor;
+    glBlendFunc(sfactor, dfactor);
+}
+static void gl_shim_BlendFuncSeparate(GLenum srgb, GLenum drgb, GLenum sa, GLenum da) {
+    g_st_blend_src_rgb = srgb; g_st_blend_dst_rgb = drgb;
+    g_st_blend_src_a   = sa;   g_st_blend_dst_a   = da;
+    glBlendFuncSeparate(srgb, drgb, sa, da);
+}
+
+static void capture_overlay_state(VitaOverlaySavedState *out) {
+    out->program = g_st_program;
+    out->draw_fbo = g_st_draw_fbo;
+    out->vp_x = g_st_vp_x; out->vp_y = g_st_vp_y; out->vp_w = g_st_vp_w; out->vp_h = g_st_vp_h;
+    out->sc_x = g_st_sc_x; out->sc_y = g_st_sc_y; out->sc_w = g_st_sc_w; out->sc_h = g_st_sc_h;
+    out->scissor_en = g_st_scissor_en;
+    out->depth_en   = g_st_depth_en;
+    out->depth_mask = g_st_depth_mask;
+    out->cull_en    = g_st_cull_en;
+    out->blend_en   = g_st_blend_en;
+    out->stencil_en = g_st_stencil_en;
+    for (int i = 0; i < 4; i++) out->color_mask[i] = g_st_color_mask[i];
+    out->blend_src_rgb = g_st_blend_src_rgb; out->blend_dst_rgb = g_st_blend_dst_rgb;
+    out->blend_src_a   = g_st_blend_src_a;   out->blend_dst_a   = g_st_blend_dst_a;
+    out->vao = g_bound_vao;
+    out->array_buf = g_bound_array_buf;
+    out->ebo = g_bound_ebo;
+    out->attrib_en_mask = g_attrib_en_mask;
+    for (int a = 0; a < 2; a++) {
+        out->attrib_vbo[a]    = g_attrib_vbo[a];
+        out->attrib_size[a]   = g_attrib_size[a];
+        out->attrib_type[a]   = g_attrib_type[a];
+        out->attrib_norm[a]   = g_attrib_norm[a];
+        out->attrib_stride[a] = g_attrib_stride[a];
+        out->attrib_off[a]    = g_attrib_off[a];
+    }
 }
 static GLint gl_shim_GetUniformLocation(GLuint prog, const GLchar *name) {
     GLint loc = glGetUniformLocation(prog, name);
@@ -1346,6 +1485,16 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glBindAttribLocation") == 0) return (void *)gl_shim_BindAttribLocation;
     if (strcmp(procname, "glDeleteProgram") == 0) return (void *)gl_shim_DeleteProgram;
     if (strcmp(procname, "glGetProgramiv") == 0) return (void *)gl_shim_GetProgramiv;
+    if (strcmp(procname, "glUseProgram") == 0) return (void *)gl_shim_UseProgram;
+    if (strcmp(procname, "glBindFramebuffer") == 0) return (void *)gl_shim_BindFramebuffer;
+    if (strcmp(procname, "glViewport") == 0) return (void *)gl_shim_Viewport;
+    if (strcmp(procname, "glScissor") == 0) return (void *)gl_shim_Scissor;
+    if (strcmp(procname, "glEnable") == 0) return (void *)gl_shim_Enable;
+    if (strcmp(procname, "glDisable") == 0) return (void *)gl_shim_Disable;
+    if (strcmp(procname, "glDepthMask") == 0) return (void *)gl_shim_DepthMask;
+    if (strcmp(procname, "glColorMask") == 0) return (void *)gl_shim_ColorMask;
+    if (strcmp(procname, "glBlendFunc") == 0) return (void *)gl_shim_BlendFunc;
+    if (strcmp(procname, "glBlendFuncSeparate") == 0) return (void *)gl_shim_BlendFuncSeparate;
     if (strcmp(procname, "glActiveTexture") == 0) return (void *)gl_shim_ActiveTexture;
     if (strcmp(procname, "glBindTexture") == 0) return (void *)gl_shim_BindTexture;
     if (strcmp(procname, "glDeleteTextures") == 0) return (void *)gl_shim_DeleteTextures;
@@ -1529,6 +1678,7 @@ EGLContext egl_shim_CreateContext(EGLDisplay dpy, EGLConfig config, EGLContext s
     (void)dpy; (void)config; (void)share_context; (void)attrib_list;
     LOGI("[EGL] eglCreateContext(share=%p)", share_context);
     egl_shim_ensure_vgl_init();
+    g_unity_gl_started = 1;
     g_cur_ctx = (EGLContext)0x5151;
     return g_cur_ctx;
 }
@@ -1558,8 +1708,22 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     if (idx == 1) {
         g_last_fps_us = sceKernelGetProcessTimeWide();
         g_last_fps_frame = 1;
+        uint64_t boot_us = (g_last_fps_us > g_boot_start_us) ? (g_last_fps_us - g_boot_start_us) : 0;
         LOGI("[EGL] eglSwapBuffers #1 (shaders=%u, progs=%u, draws=%u)",
              g_shader_cmp_cnt, g_prog_link_cnt, g_draw_cnt);
+        LOGI("[SHADER] Boot-to-frame1 summary: progs=%u hits=%u misses=%u shader_ms=%.1f boot_ms=%.1f",
+             g_prog_link_cnt, g_shader_cache_hits, g_shader_cache_misses,
+             (double)g_shader_link_total_us / 1000.0, (double)boot_us / 1000.0);
+        if (g_draw_cnt == 0) {
+            VitaOverlaySavedState st;
+            capture_overlay_state(&st);
+            char detail[96];
+            snprintf(detail, sizeof(detail), "SHADERS: %u  (CACHED: %u  NEW: %u)",
+                     (unsigned)g_prog_link_cnt, (unsigned)g_shader_cache_hits, (unsigned)g_shader_cache_misses);
+            vita_overlay_draw_boot_screen(0.95f, "STARTING IMPLOSION", detail, &st);
+            test_harness_before_swap(idx);
+            return EGL_TRUE;
+        }
     } else if ((idx % 120) == 0) {
         uint64_t now = sceKernelGetProcessTimeWide();
         uint64_t dt = (now > g_last_fps_us) ? (now - g_last_fps_us) : 1;

@@ -25,7 +25,15 @@
 
 ## M6 – Feedback máy thật (2026-11-25)
 - **H1 – Thiếu icon/LiveArea**: **PENDING_HW_TEST** (đã tạo script `tools/make_livearea.py` sinh đầy đủ `sce_sys/icon0.png` 128×128, `pic0.png` 960×544, `livearea/contents/bg.png` 840×500, `startup.png` 280×158 dạng PNG 8-bit indexed colormap + `template.xml` vào `build_vita/sce_sys/` lúc build, đóng gói tự động vào `implosion_vita.vpk` với `TITLE`/`STITLE="Implosion"`; chờ xác nhận hiển thị bubble & LiveArea trên máy PS Vita thật)
-- **H2 – Shader load lâu, màn đen không có tiến độ**: OPEN
+- **H2 – Shader load lâu, màn đen không có tiến độ**: **PENDING_HW_TEST** (đã thêm màn hình boot/nạp tiến độ, banner biên dịch shader khi cache miss, và kiểm chứng `[SHADER]` cache hit/miss trên Vita3K; chờ xác nhận thời gian biên dịch lần 1 vs lần 2 trên máy PS Vita thật để đóng `FIXED`)
+  - **Phân tích nguyên nhân**: Với `VGL_MODE_POSTPONED`, `vitaGL` thực sự gọi `SceShaccCg` biên dịch GXP và đọc/ghi cache `ux0:data/implosion/shader_cache/v5/{v,f}/XX/*.gxp` trong `glLinkProgram`. Trước đây giai đoạn nạp 3 thư viện `.so` + khởi tạo Unity + biên dịch shader đều chỉ clear màn hình đen nên người chơi tưởng bị treo.
+  - **Cách sửa**:
+    - Thêm trình vẽ overlay 2D nhẹ không phụ thuộc texture (`src/reimpl/vita_overlay.{h,c}`, font bitmap 5×7 tích hợp, 1 shader màu 2D + VBO riêng, lưu/phục hồi toàn bộ trạng thái GL của Unity qua `VitaOverlaySavedState`).
+    - Hiển thị màn hình tiến độ khởi động `IMPLOSION - NEVER LOSE HOPE - PS VITA` theo từng mốc (`4% → 10% → 22% → 42% → 58% → 72% → 85% → 95%`) trong `src/main.c` và `gl_shim_LinkProgram` (`src/reimpl/egl_shim.c`), kèm banner `"COMPILING SHADERS"` ở đáy màn hình mỗi khi gặp cache miss (`>= 25 ms`) lúc vào màn mới.
+    - Ghi log `[SHADER]` chi tiết từng chương trình (thời gian ms, `HIT`/`MISS`, tổng cộng dồn, tóm tắt `Boot-to-frame1`).
+  - **Kiểm chứng hồi quy Vita3K** ([m6_h2_cold.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h2_cold.log), [m6_h2_warm.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h2_warm.log), [m6_h2_warm_menu.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h2_warm_menu.png)):
+    - Lần 1 (cold cache, xóa sạch `shader_cache/`): 4 chương trình menu `hits=0, misses=4`, tổng thời gian link/compile **`1105.7 ms`**, sinh `10` file `.gxp` trong `shader_cache/v5/`.
+    - Lần 2 (warm cache): **`hits=4, misses=0`** (100% cache hit), tổng thời gian giảm xuống **`5.6 ms`** (**nhanh gấp ~197×**), menu hiển thị bình thường không hỏng trạng thái GL.
 - **H3 – Menu đen (video titlescreen.mp4 bị stub BlueDove; cutscene cũng mất)**: **PENDING_HW_TEST** (đã triển khai backend phát video phần cứng `SceAvPlayer` + dự phòng khung tĩnh cho `EasyMovieTexture` / `libBlueDoveMediaRender.so`; chờ xác nhận trên máy PS Vita thật để đóng `FIXED`)
   - **Nguyên nhân gốc**:
     1. `src/jni/unity_jni.c`: Catch-all `EasyMovieTexture` trong `my_GetMethodID` trả `MID_retNullObj` cho cả `Object.getClass()`, và `m_getName()` không trả tên lớp thực từ `g_class_pool`, khiến `UnityEngine._AndroidJNIHelper.GetSignature(object)` ném `NullReferenceException` ngay trong `MediaPlayerCtrl.InitPlayer()` trước khi kịp nạp video.

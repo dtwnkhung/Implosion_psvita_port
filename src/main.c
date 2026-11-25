@@ -65,12 +65,16 @@ int main(int argc, char *argv[]) {
     // Pre-init vitaGL before loading huge .so segments so CDRAM/GXM pools are cleanly claimed
     egl_shim_ensure_vgl_init();
     log_free_mem("after_vitaGL");
+    egl_shim_boot_progress(0.10f, "LOADING ENGINE LIBRARIES", "LIBMAIN.SO");
 
     if (load_and_init_so(&g_mod_main, DATA_PATH "libmain.so") < 0) goto fail;
+    egl_shim_boot_progress(0.22f, "LOADING ENGINE LIBRARIES", "LIBUNITY.SO");
     if (load_and_init_so(&g_mod_unity, DATA_PATH "libunity.so") < 0) goto fail;
+    egl_shim_boot_progress(0.42f, "LOADING GAME CODE", "LIBIL2CPP.SO (27 MB)");
     if (load_and_init_so(&g_mod_il2cpp, DATA_PATH "libil2cpp.so") < 0) goto fail;
     log_free_mem("after_so_load");
 
+    egl_shim_boot_progress(0.58f, "INITIALIZING RUNTIME", "CONSTRUCTORS & JNI");
     so_initialize(&g_mod_main);
     so_initialize(&g_mod_unity);
     so_initialize(&g_mod_il2cpp);
@@ -108,6 +112,7 @@ int main(int argc, char *argv[]) {
     jobject ctx = unity_jni_get_context();
     jobject surf = unity_jni_get_surface();
 
+    egl_shim_boot_progress(0.72f, "STARTING UNITY ENGINE", "LOADING ASSETS & SHADERS");
     if (fn_initJni) {
         LOGI("Calling UnityPlayer.initJni @ %p...", fn_initJni);
         fn_initJni(&jni, player, ctx);
@@ -133,6 +138,7 @@ int main(int argc, char *argv[]) {
         LOGI("Calling nativeFocusChanged(true) @ %p...", fn_focus);
         fn_focus(&jni, player, JNI_TRUE);
     }
+    egl_shim_boot_progress(0.85f, "LOADING SCENE & SHADERS", "PREPARING MAIN MENU");
 
     log_free_mem("before_render_loop");
     LOGI("Main thread SceUID = 0x%x (libunity=0x%08x, libil2cpp=0x%08x)",
