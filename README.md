@@ -38,6 +38,7 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
 | **R** | `KEYCODE_BUTTON_R1` (`joystick 1 button 5`) | Hold for ARK Skills (`R + ○/△/□`) · Next UI tab |
 | **START** | `KEYCODE_BUTTON_START` (`joystick 1 button 10`) | Pause menu |
 | **SELECT** | `KEYCODE_BUTTON_SELECT` (`joystick 1 button 11`) | Back / Pause menu |
+| **L + R + SELECT** | Loader shortcut (does not trigger Pause) | Toggle live FPS / Frame-Time / RAM HUD |
 | **Front Touchscreen** | Multi-touch `MotionEvent` (up to 4 pointers, 960×544) | Full touch UI & virtual controls |
 
 ---
@@ -80,10 +81,17 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
    └── main.200463000.com.rayark.implosion.obb      (from Android/obb/com.rayark.implosion/)
    ```
 
-4. **Save Data & Cache Locations**:
+4. **Save Data, Cache & Optional Performance Config (`config.ini`)**:
    - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini`
    - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/` (auto-populated on first launch; subsequent launches achieve ~100% cache hit rate with ~200× faster shader loading; a boot/shader progress overlay is shown while loading/compiling)
-   - Boot/runtime log: `ux0:data/implosion/boot.log`
+   - Boot/runtime log: `ux0:data/implosion/boot.log` (includes 2-second `[PERF]` FPS/frame-time/RAM/VRAM telemetry)
+   - Optional runtime tuning file `ux0:data/implosion/config.ini` (all keys optional):
+     ```ini
+     show_fps=0       # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
+     fps_cap=0        # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
+     max_tex_dim=512  # 256..1024 max texture dimension (set 256 to reduce SGX543 bandwidth/VRAM)
+     video_enabled=1  # 0 to force static menu fallback instead of SceAvPlayer
+     ```
 
 ---
 

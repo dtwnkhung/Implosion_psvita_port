@@ -169,8 +169,10 @@ static void ensure_tex_mtx(void) {
 
 static void *avp_alloc(void *arg, uint32_t alignment, uint32_t size) {
     (void)arg;
-    if (alignment < 16) alignment = 16;
-    return memalign(alignment, size);
+    uint32_t a = 16;
+    while (a < alignment && a < 4096u) a <<= 1;
+    if (size == 0) size = 16;
+    return memalign(a, size);
 }
 
 static void avp_free(void *arg, void *ptr) {
@@ -238,13 +240,25 @@ static void avp_free_tex(void *arg, void *ptr) {
 }
 
 // Custom file replacement: supports both standalone files (data_offset == 0)
-// and zero-copy STORED ranges inside the OBB!
+// and zero-copy STORED ranges inside the OBB! Thread-safe across SceAvPlayer's
+// VideoDec/AudioDec/Demuxer threads via static lightweight mutex + refcount.
 typedef struct {
     char     path[320];
     uint64_t data_offset;
     uint64_t data_size;
     SceUID   fd;
+    int      open_refs;
 } AvpFileCtx;
+
+static SceKernelLwMutexWork g_file_mtx;
+static int g_file_mtx_inited = 0;
+
+static void ensure_file_mtx(void) {
+    if (!g_file_mtx_inited) {
+        sceKernelCreateLwMutex(&g_file_mtx, "avp_file_mtx", 0, 0, NULL);
+        g_file_mtx_inited = 1;
+    }
+}
 
 static inline int avp_valid(SceAvPlayerHandle h) {
     uint32_t u = (uint32_t)h;
@@ -255,39 +269,69 @@ static int avp_file_open(void *p, const char *filename) {
     (void)filename;
     AvpFileCtx *ctx = (AvpFileCtx *)p;
     if (!ctx) return -1;
-    if (ctx->fd >= 0) {
-        sceIoClose(ctx->fd);
-        ctx->fd = -1;
-    }
-    ctx->fd = sceIoOpen(ctx->path, SCE_O_RDONLY, 0);
+    ensure_file_mtx();
+    sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
     if (ctx->fd < 0) {
-        LOGW("[VIDEO] avp_file_open(\"%s\") failed (0x%08x)", ctx->path, (unsigned)ctx->fd);
-        return -1;
+        ctx->fd = sceIoOpen(ctx->path, SCE_O_RDONLY, 0);
+        if (ctx->fd < 0) {
+            LOGW("[VIDEO] avp_file_open(\"%s\") failed (0x%08x)", ctx->path, (unsigned)ctx->fd);
+            sceKernelUnlockLwMutex(&g_file_mtx, 1);
+            return -1;
+        }
+        if (ctx->data_size == 0) {
+            SceOff sz = sceIoLseek(ctx->fd, 0, SCE_SEEK_END);
+            if (sz > 0) ctx->data_size = (uint64_t)sz;
+        }
     }
-    if (ctx->data_size == 0) {
-        SceOff sz = sceIoLseek(ctx->fd, 0, SCE_SEEK_END);
-        if (sz > 0) ctx->data_size = (uint64_t)sz;
-    }
+    ctx->open_refs++;
+    sceKernelUnlockLwMutex(&g_file_mtx, 1);
     return 0;
 }
 
 static int avp_file_close(void *p) {
     AvpFileCtx *ctx = (AvpFileCtx *)p;
-    if (ctx && ctx->fd >= 0) {
+    if (!ctx) return 0;
+    ensure_file_mtx();
+    sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
+    if (ctx->open_refs > 0) ctx->open_refs--;
+    if (ctx->open_refs <= 0 && ctx->fd >= 0) {
+        sceIoClose(ctx->fd);
+        ctx->fd = -1;
+        ctx->open_refs = 0;
+    }
+    sceKernelUnlockLwMutex(&g_file_mtx, 1);
+    return 0;
+}
+
+static void avp_file_force_close(AvpFileCtx *ctx) {
+    if (!ctx) return;
+    ensure_file_mtx();
+    sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
+    if (ctx->fd >= 0) {
         sceIoClose(ctx->fd);
         ctx->fd = -1;
     }
-    return 0;
+    ctx->open_refs = 0;
+    sceKernelUnlockLwMutex(&g_file_mtx, 1);
 }
 
 static int avp_file_read_offset(void *p, uint8_t *buffer, uint64_t position, uint32_t length) {
     AvpFileCtx *ctx = (AvpFileCtx *)p;
-    if (!ctx || ctx->fd < 0 || !buffer) return -1;
+    if (!ctx || !buffer) return -1;
     if (position >= ctx->data_size) return 0;
     if (position + length > ctx->data_size) {
         length = (uint32_t)(ctx->data_size - position);
     }
-    int r = sceIoPread(ctx->fd, buffer, length, (SceOff)(ctx->data_offset + position));
+    ensure_file_mtx();
+    sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
+    int r = -1;
+    if (ctx->fd >= 0) {
+        SceOff target = (SceOff)(ctx->data_offset + position);
+        if (sceIoLseek(ctx->fd, target, SCE_SEEK_SET) >= 0) {
+            r = sceIoRead(ctx->fd, buffer, length);
+        }
+    }
+    sceKernelUnlockLwMutex(&g_file_mtx, 1);
     return r;
 }
 
@@ -422,27 +466,28 @@ static void convert_nv12_to_rgba(const uint8_t *nv12, int src_w, int src_h,
         return;
     }
 
+    uint32_t x_step = ((uint32_t)src_w << 16) / (uint32_t)dst_w;
     for (int dy = 0; dy < dst_h; dy++) {
         // Flip Y for Unity GL Texture2D (row 0 = bottom of image)
         int sy = ((dst_h - 1 - dy) * src_h) / dst_h;
         const uint8_t *y_row  = y_plane + (size_t)sy * (size_t)y_stride;
         const uint8_t *uv_row = uv_plane + (size_t)(sy >> 1) * (size_t)y_stride;
-        uint8_t *out_row = dst + (size_t)dy * (size_t)dst_w * 4u;
+        uint8_t *out = dst + (size_t)dy * (size_t)dst_w * 4u;
 
+        uint32_t x_acc = 0;
         for (int dx = 0; dx < dst_w; dx++) {
-            int sx = (dx * src_w) / dst_w;
+            int sx = (int)(x_acc >> 16);
+            x_acc += x_step;
             int y  = (int)y_row[sx] - 16;
             int uv_idx = (sx & ~1);
             int u  = (int)uv_row[uv_idx + 0] - 128;
             int v  = (int)uv_row[uv_idx + 1] - 128;
             int c  = (y < 0 ? 0 : y) * 298;
-            int r  = (c + 409 * v + 128) >> 8;
-            int g  = (c - 100 * u - 208 * v + 128) >> 8;
-            int b  = (c + 516 * u + 128) >> 8;
-            out_row[dx * 4 + 0] = clamp_u8(r);
-            out_row[dx * 4 + 1] = clamp_u8(g);
-            out_row[dx * 4 + 2] = clamp_u8(b);
-            out_row[dx * 4 + 3] = 255;
+            out[0] = clamp_u8((c + 409 * v + 128) >> 8);
+            out[1] = clamp_u8((c - 100 * u - 208 * v + 128) >> 8);
+            out[2] = clamp_u8((c + 516 * u + 128) >> 8);
+            out[3] = 255;
+            out += 4;
         }
     }
 }
@@ -516,6 +561,8 @@ static int avp_audio_thread(SceSize args, void *argp) {
     int port = -1;
     uint32_t cur_sr = 0;
     int cur_ch = 0;
+    uint32_t cur_aligned = 0;
+    uint8_t *pcm_stage = (uint8_t *)memalign(64, 4096u * 4u);
 
     while (!vp->audio_stop && avp_valid(vp->avp)) {
         if (vp->status != VIDEO_STATE_PLAYING) {
@@ -530,11 +577,11 @@ static int avp_audio_thread(SceSize args, void *argp) {
             uint32_t frames = ainfo.details.audio.size / (uint32_t)(ch * 2);
             if (frames < 64) frames = 64;
             if (frames > 4096) frames = 4096;
-            if (port < 0 || sr != cur_sr || ch != cur_ch) {
+            uint32_t aligned_frames = (frames + 63u) & ~63u;
+            if (aligned_frames > 4096) aligned_frames = 4096;
+            if (port < 0 || sr != cur_sr || ch != cur_ch || aligned_frames != cur_aligned) {
                 if (port >= 0) sceAudioOutReleasePort(port);
                 int mode = (ch == 1) ? SCE_AUDIO_OUT_MODE_MONO : SCE_AUDIO_OUT_MODE_STEREO;
-                // sceAudioOutOpenPort requires len aligned to 64 samples
-                uint32_t aligned_frames = (frames + 63u) & ~63u;
                 port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, aligned_frames, sr, mode);
                 if (port >= 0) {
                     int vol = (int)(vp->volume * 32767.0f);
@@ -544,11 +591,19 @@ static int avp_audio_thread(SceSize args, void *argp) {
                     sceAudioOutSetVolume(port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vols);
                     cur_sr = sr;
                     cur_ch = ch;
+                    cur_aligned = aligned_frames;
                     LOGI("[VIDEO] Audio port opened (sr=%u, ch=%d, frames=%u)", sr, ch, aligned_frames);
                 }
             }
-            if (port >= 0) {
-                sceAudioOutOutput(port, ainfo.pData);
+            if (port >= 0 && pcm_stage) {
+                uint32_t need_bytes = cur_aligned * (uint32_t)(cur_ch * 2);
+                uint32_t copy_bytes = ainfo.details.audio.size;
+                if (copy_bytes > need_bytes) copy_bytes = need_bytes;
+                memcpy(pcm_stage, ainfo.pData, copy_bytes);
+                if (copy_bytes < need_bytes) {
+                    memset(pcm_stage + copy_bytes, 0, need_bytes - copy_bytes);
+                }
+                sceAudioOutOutput(port, pcm_stage);
             }
         } else {
             sceKernelDelayThread(5000);
@@ -559,6 +614,7 @@ static int avp_audio_thread(SceSize args, void *argp) {
         sceAudioOutReleasePort(port);
         LOGI("[VIDEO] Audio port released");
     }
+    free(pcm_stage);
     return 0;
 }
 
@@ -575,7 +631,7 @@ static void stop_avplayer(VitaVideoPlayer *vp) {
         sceAvPlayerClose(vp->avp);
         vp->avp = 0;
     }
-    avp_file_close(&vp->fctx);
+    avp_file_force_close(&vp->fctx);
     vp->avp_active = 0;
 }
 
@@ -597,8 +653,13 @@ static int file_exists_size(const char *path, uint64_t *out_sz) {
 }
 
 static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
+    if (!egl_shim_video_enabled()) {
+        LOGI("[VIDEO] SceAvPlayer disabled by config.ini (video_enabled=0)");
+        return -1;
+    }
     if (ensure_avplayer_module() < 0) return -1;
 
+    ensure_file_mtx();
     memset(&vp->fctx, 0, sizeof(vp->fctx));
     vp->fctx.fd = -1;
 
@@ -644,11 +705,15 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
     init.memoryReplacement.deallocate        = avp_free;
     init.memoryReplacement.allocateTexture   = avp_alloc_tex;
     init.memoryReplacement.deallocateTexture = avp_free_tex;
-    init.fileReplacement.objectPointer       = &vp->fctx;
-    init.fileReplacement.open                = avp_file_open;
-    init.fileReplacement.close               = avp_file_close;
-    init.fileReplacement.readOffset          = avp_file_read_offset;
-    init.fileReplacement.size                = avp_file_size;
+    // Use custom fileReplacement only when streaming a STORED entry from inside the OBB;
+    // standalone files in movie_vita/ use SceAvPlayer's native OS file reader directly.
+    if (vp->fctx.data_offset > 0) {
+        init.fileReplacement.objectPointer   = &vp->fctx;
+        init.fileReplacement.open            = avp_file_open;
+        init.fileReplacement.close           = avp_file_close;
+        init.fileReplacement.readOffset      = avp_file_read_offset;
+        init.fileReplacement.size            = avp_file_size;
+    }
     init.basePriority                        = 0xA0;
     init.numOutputVideoFrameBuffers          = 2;
     init.autoStart                           = SCE_FALSE;
@@ -658,9 +723,17 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
         LOGW("[VIDEO] sceAvPlayerInit failed: 0x%08x", (unsigned)h);
         return -1;
     }
-    int rc = sceAvPlayerAddSource(h, vp->fctx.path);
+    // SceAvPlayer inspects the URL extension (.mp4) even with custom fileReplacement;
+    // when streaming a STORED .mp4 directly out of the OBB, pass a virtual .mp4 path.
+    char src_url[320];
+    if (vp->fctx.data_offset > 0) {
+        snprintf(src_url, sizeof(src_url), DATA_PATH "%s", rel);
+    } else {
+        snprintf(src_url, sizeof(src_url), "%s", vp->fctx.path);
+    }
+    int rc = sceAvPlayerAddSource(h, src_url);
     if (rc < 0) {
-        LOGW("[VIDEO] sceAvPlayerAddSource failed: 0x%08x", (unsigned)rc);
+        LOGW("[VIDEO] sceAvPlayerAddSource(\"%s\") failed: 0x%08x", src_url, (unsigned)rc);
         sceAvPlayerClose(h);
         return -1;
     }

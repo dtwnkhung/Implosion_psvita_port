@@ -1,4 +1,5 @@
 #include "reimpl/input_vita.h"
+#include "reimpl/egl_shim.h"
 #include "reimpl/test_harness.h"
 #include "jni/unity_jni.h"
 #include "reimpl/logger.h"
@@ -240,10 +241,21 @@ void input_vita_poll_and_inject(jobject unity_player) {
             { SCE_CTRL_LEFT,     AKEYCODE_DPAD_LEFT },
             { SCE_CTRL_RIGHT,    AKEYCODE_DPAD_RIGHT },
         };
+        uint32_t hud_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
+        int chord_now  = (pad.buttons & hud_chord) == hud_chord;
+        int chord_prev = (g_prev_buttons & hud_chord) == hud_chord;
+        if (chord_now && !chord_prev) {
+            egl_shim_toggle_perf_hud();
+        }
         uint32_t changed = pad.buttons ^ g_prev_buttons;
         for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); i++) {
             if (changed & kmap[i].vita_bit) {
                 int pressed = (pad.buttons & kmap[i].vita_bit) != 0;
+                // Don't trigger Pause when user presses SELECT while holding L+R to toggle FPS HUD
+                if (kmap[i].vita_bit == SCE_CTRL_SELECT && pressed &&
+                    (pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) == (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) {
+                    continue;
+                }
                 dispatch_key(fn, unity_player, kmap[i].android_key,
                              pressed ? AKEY_EVENT_ACTION_DOWN : AKEY_EVENT_ACTION_UP);
             }

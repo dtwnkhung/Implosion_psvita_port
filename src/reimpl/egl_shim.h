@@ -10,6 +10,8 @@ extern "C" {
 
 void egl_shim_ensure_vgl_init(void);
 void egl_shim_boot_progress(float progress01, const char *stage, const char *detail);
+void egl_shim_toggle_perf_hud(void);
+int  egl_shim_video_enabled(void);
 void *egl_shim_get_proc_address(const char *procname);
 void egl_shim_upload_video_rgba(GLuint tex_id, GLsizei w, GLsizei h, const void *rgba);
 
