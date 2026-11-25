@@ -3,6 +3,7 @@
 #include "reimpl/logger.h"
 
 #include <malloc.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,23 +60,28 @@ static int fmod_audio_thread(SceSize args, void *argp) {
         jint rc = fn_proc(&jni, g_fmod_obj, fmod_vita_get_buffer_obj());
         blocks++;
 
-        // Scan peak amplitude for telemetry (verifies real FMOD PCM mixing)
+        // Scan peak amplitude and RMS for telemetry (verifies real FMOD PCM mixing)
         int peak = 0;
+        uint64_t sum_sq = 0;
         size_t nsamples = g_pcm_bytes / sizeof(int16_t);
-        for (size_t i = 0; i < nsamples; i += 8) {
+        size_t count = 0;
+        for (size_t i = 0; i < nsamples; i += 4) {
             int v = g_pcm_buf[i];
-            if (v < 0) v = -v;
-            if (v > peak) peak = v;
+            int av = (v < 0) ? -v : v;
+            if (av > peak) peak = av;
+            sum_sq += (uint64_t)av * (uint64_t)av;
+            count++;
         }
+        int rms = (count > 0) ? (int)sqrt((double)sum_sq / (double)count) : 0;
         if (peak > 4) {
             nonzero_blocks++;
             if (!logged_first_sound) {
                 logged_first_sound = 1;
-                LOGI("[AUDIO] First non-silent FMOD PCM block #%u! peak=%d rc=%d", blocks, peak, (int)rc);
+                LOGI("[AUDIO] First non-silent FMOD PCM block #%u! peak=%d rms=%d rc=%d", blocks, peak, rms, (int)rc);
             }
         }
         if (blocks == 1 || (blocks % 500) == 0) {
-            LOGI("[AUDIO] blocks=%u nonzero=%u peak=%d rc=%d", blocks, nonzero_blocks, peak, (int)rc);
+            LOGI("[AUDIO] blocks=%u nonzero=%u peak=%d rms=%d rc=%d", blocks, nonzero_blocks, peak, rms, (int)rc);
         }
 
         if (g_audio_port >= 0) {

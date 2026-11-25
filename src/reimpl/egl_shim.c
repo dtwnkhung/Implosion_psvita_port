@@ -21,10 +21,10 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data", 0777);
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
-    LOGI("Initializing vitaGL (960x544, ram=20MB, cdram=64MB, phycont=16MB, circular=6MB, shader_cache enabled)...");
+    LOGI("Initializing vitaGL (960x544, ram=20MB, cdram=64MB, phycont=16MB, circular=8MB, shader_cache enabled)...");
     vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
     vglSetShaderCachePath("ux0:data/implosion/shader_cache");
-    vglSetCircularPoolSize(6 * 1024 * 1024);
+    vglSetCircularPoolSize(8 * 1024 * 1024);
     vglInitWithCustomSizes(
         0x100000,           // legacy pool 1 MB (GLES3 shaders only)
         960, 544,
@@ -412,6 +412,17 @@ static GLuint get_copy_buf(GLenum target) {
     return (target == GL_COPY_READ_BUFFER_ES3) ? g_bound_copy_read_buf : g_bound_copy_write_buf;
 }
 
+static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
+    if (bufs) {
+        for (GLsizei i = 0; i < n; i++) {
+            if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
+            if (bufs[i] == g_bound_copy_read_buf) g_bound_copy_read_buf = 0;
+            if (bufs[i] == g_bound_copy_write_buf) g_bound_copy_write_buf = 0;
+        }
+    }
+    glDeleteBuffers(n, bufs);
+}
+
 static void gl_shim_BindBuffer(GLenum target, GLuint buf) {
     if (target == GL_COPY_WRITE_BUFFER_ES3) {
         g_bound_copy_write_buf = buf;
@@ -463,6 +474,14 @@ static void gl_shim_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr siz
 }
 
 static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+    // vitaGL keeps up to FRAME_PURGE_FREQ (4) frames in flight; Unity's GL_MAP_UNSYNCHRONIZED_BIT
+    // ring writes can wrap and overwrite in-flight GPU vertices/indices unless vitaGL orphans the buffer.
+    if ((access & 0x0002u /* GL_MAP_WRITE_BIT */) && !(access & 0x0001u /* GL_MAP_READ_BIT */)) {
+        access &= ~0x0020u; // strip GL_MAP_UNSYNCHRONIZED_BIT
+        if (!(access & (0x0004u /* GL_MAP_INVALIDATE_RANGE_BIT */ | 0x0008u /* GL_MAP_INVALIDATE_BUFFER_BIT */))) {
+            access |= 0x0004u; // force GL_MAP_INVALIDATE_RANGE_BIT so vitaGL reallocates if in-flight
+        }
+    }
     if (is_copy_buf_target(target)) {
         glBindBuffer(GL_ARRAY_BUFFER, get_copy_buf(target));
         void *p = glMapBufferRange(GL_ARRAY_BUFFER, offset, length, access);
@@ -473,13 +492,25 @@ static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr l
 }
 
 static void *gl_shim_MapBuffer(GLenum target, GLbitfield access) {
+    GLenum real_target = is_copy_buf_target(target) ? GL_ARRAY_BUFFER : target;
     if (is_copy_buf_target(target)) {
         glBindBuffer(GL_ARRAY_BUFFER, get_copy_buf(target));
-        void *p = glMapBuffer(GL_ARRAY_BUFFER, access);
-        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
-        return p;
     }
-    return glMapBuffer(target, access);
+    void *p = NULL;
+    if (access == 0x88B9 /* GL_WRITE_ONLY */) {
+        GLint bsz = 0;
+        glGetBufferParameteriv(real_target, GL_BUFFER_SIZE, &bsz);
+        if (bsz > 0) {
+            p = glMapBufferRange(real_target, 0, bsz, 0x0002u /* WRITE */ | 0x0008u /* INVALIDATE_BUFFER */);
+        }
+    }
+    if (!p) {
+        p = glMapBuffer(real_target, access);
+    }
+    if (is_copy_buf_target(target)) {
+        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
+    }
+    return p;
 }
 
 static GLboolean gl_shim_UnmapBuffer(GLenum target) {
@@ -550,18 +581,23 @@ static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintpt
 
 #define MAX_TRACKED_TEX 4096
 #define MAX_TEX_DIM_CAP 512
+#define MAX_TEX_UNITS   32
 static GLenum   g_tex_swizzle[MAX_TRACKED_TEX][4];
+static uint8_t  g_tex_swizzle_inited[MAX_TRACKED_TEX];
 static uint8_t  g_tex_downscaled[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_w[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_h[MAX_TRACKED_TEX];
-static GLuint   g_bound_tex_2d = 0;
+static uint32_t g_active_tex_unit = 0;
+static GLuint   g_bound_tex_2d_units[MAX_TEX_UNITS];
+#define g_bound_tex_2d (g_bound_tex_2d_units[g_active_tex_unit])
 static uint32_t g_tex_downscaled_cnt = 0;
 static uint64_t g_tex_bytes_saved = 0;
 static uint32_t g_comp_tex_cnt = 0;
 static uint64_t g_comp_tex_bytes = 0;
 
 static void init_tex_swizzle_if_needed(GLuint tex) {
-    if (tex < MAX_TRACKED_TEX && g_tex_swizzle[tex][0] == 0) {
+    if (tex < MAX_TRACKED_TEX && !g_tex_swizzle_inited[tex]) {
+        g_tex_swizzle_inited[tex] = 1;
         g_tex_swizzle[tex][0] = GL_RED;
         g_tex_swizzle[tex][1] = GL_GREEN;
         g_tex_swizzle[tex][2] = GL_BLUE;
@@ -658,13 +694,23 @@ static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, G
     if (out_sz) *out_sz = sz;
     const uint8_t *src = (const uint8_t *)data;
     if (fmt == 0x1903 /* GL_RED */) {
-        // If no explicit swizzle was set, preserve (v,v,v,v) or apply Unity's swizzle (typically 1,1,1,R for fonts)
+        // Unity 2018.4 uploads Alpha8 font atlases as GL_R8 with swizzle (0,0,0,R) or (1,1,1,R).
+        // Map pure-alpha (0,0,0,R) to (255,255,255,v) just like GL_ALPHA so text renders crisp white
+        // under both UI/Default and GUI/Text shaders.
+        int is_alpha8 = (sw[0] == GL_ZERO && sw[1] == GL_ZERO && sw[2] == GL_ZERO && sw[3] == GL_RED);
         for (size_t i = 0; i < npix; i++) {
             uint8_t v = src[i];
-            dst[i*4 + 0] = eval_swizzle(sw[0], v, 0, 0, 255);
-            dst[i*4 + 1] = eval_swizzle(sw[1], v, 0, 0, 255);
-            dst[i*4 + 2] = eval_swizzle(sw[2], v, 0, 0, 255);
-            dst[i*4 + 3] = eval_swizzle(sw[3], v, 0, 0, 255);
+            if (is_alpha8) {
+                dst[i*4 + 0] = 255;
+                dst[i*4 + 1] = 255;
+                dst[i*4 + 2] = 255;
+                dst[i*4 + 3] = v;
+            } else {
+                dst[i*4 + 0] = eval_swizzle(sw[0], v, 0, 0, 255);
+                dst[i*4 + 1] = eval_swizzle(sw[1], v, 0, 0, 255);
+                dst[i*4 + 2] = eval_swizzle(sw[2], v, 0, 0, 255);
+                dst[i*4 + 3] = eval_swizzle(sw[3], v, 0, 0, 255);
+            }
         }
     } else if (fmt == GL_ALPHA) {
         for (size_t i = 0; i < npix; i++) {
@@ -1023,7 +1069,9 @@ static void gl_shim_Uniform1i(GLint loc, GLint v0) {
     glUniform1i(loc, v0);
 }
 static void gl_shim_ActiveTexture(GLenum tex) {
-    if (g_draw_cnt < 5) LOGI("[GL] glActiveTexture(0x%x)", tex);
+    if (tex >= GL_TEXTURE0 && tex < GL_TEXTURE0 + MAX_TEX_UNITS) {
+        g_active_tex_unit = (uint32_t)(tex - GL_TEXTURE0);
+    }
     glActiveTexture(tex);
 }
 static void gl_shim_TexParameteri(GLenum target, GLenum pname, GLint param) {
@@ -1065,8 +1113,14 @@ static void gl_shim_DeleteTextures(GLsizei n, const GLuint *textures) {
     if (textures) {
         for (GLsizei i = 0; i < n; i++) {
             if (textures[i] < MAX_TRACKED_TEX) {
+                g_tex_swizzle_inited[textures[i]] = 0;
                 g_tex_swizzle[textures[i]][0] = 0;
                 g_tex_downscaled[textures[i]] = 0;
+                g_tex_orig_w[textures[i]] = 0;
+                g_tex_orig_h[textures[i]] = 0;
+            }
+            for (int u = 0; u < MAX_TEX_UNITS; u++) {
+                if (g_bound_tex_2d_units[u] == textures[i]) g_bound_tex_2d_units[u] = 0;
             }
         }
     }
@@ -1127,6 +1181,7 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glCompileShader") == 0) return (void *)gl_shim_CompileShader;
     if (strcmp(procname, "glLinkProgram") == 0) return (void *)gl_shim_LinkProgram;
     if (strcmp(procname, "glBindBuffer") == 0) return (void *)gl_shim_BindBuffer;
+    if (strcmp(procname, "glDeleteBuffers") == 0) return (void *)gl_shim_DeleteBuffers;
     if (strcmp(procname, "glBufferData") == 0) return (void *)gl_shim_BufferData;
     if (strcmp(procname, "glBufferSubData") == 0) return (void *)gl_shim_BufferSubData;
     if (strcmp(procname, "glMapBufferRange") == 0 || strcmp(procname, "glMapBufferRangeEXT") == 0) return (void *)gl_shim_MapBufferRange;
@@ -1137,6 +1192,7 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glBindAttribLocation") == 0) return (void *)gl_shim_BindAttribLocation;
     if (strcmp(procname, "glDeleteProgram") == 0) return (void *)gl_shim_DeleteProgram;
     if (strcmp(procname, "glGetProgramiv") == 0) return (void *)gl_shim_GetProgramiv;
+    if (strcmp(procname, "glActiveTexture") == 0) return (void *)gl_shim_ActiveTexture;
     if (strcmp(procname, "glBindTexture") == 0) return (void *)gl_shim_BindTexture;
     if (strcmp(procname, "glDeleteTextures") == 0) return (void *)gl_shim_DeleteTextures;
     if (strcmp(procname, "glTexParameteri") == 0) return (void *)gl_shim_TexParameteri;
@@ -1198,10 +1254,6 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glDrawBuffersEXT") == 0 || strcmp(procname, "glDrawBuffersNV") == 0) return (void *)gl_shim_DrawBuffers;
     if (strcmp(procname, "glReadBufferNV") == 0) return (void *)gl_shim_ReadBuffer;
     if (strcmp(procname, "glBlitFramebufferNV") == 0) return (void *)glBlitFramebuffer;
-    if (strcmp(procname, "glMapBufferOES") == 0) return (void *)glMapBuffer;
-    if (strcmp(procname, "glMapBufferRangeEXT") == 0) return (void *)glMapBufferRange;
-    if (strcmp(procname, "glFlushMappedBufferRangeEXT") == 0) return (void *)glFlushMappedBufferRange;
-    if (strcmp(procname, "glUnmapBufferOES") == 0 || strcmp(procname, "glUnmapBufferEXT") == 0) return (void *)glUnmapBuffer;
     if (strcmp(procname, "glRenderbufferStorageMultisampleEXT") == 0 ||
         strcmp(procname, "glRenderbufferStorageMultisampleIMG") == 0 ||
         strcmp(procname, "glRenderbufferStorageMultisampleNV") == 0 ||

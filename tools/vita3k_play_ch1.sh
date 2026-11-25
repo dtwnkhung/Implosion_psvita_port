@@ -46,16 +46,16 @@ touch M+1075 M+1083 810 465
 # 6. Capture live 3D Chapter 1-1 HUD (1P JAKE LV 1 + Warmech Avalon)
 cap M+1130 hud
 
-# 7. Move Avalon diagonally (UP+RIGHT D-Pad + analog stick) and perform melee combo (SQUARE)
+# 7. Move Avalon diagonally (UP+RIGHT D-Pad + analog stick) and perform melee combo via touch attack button
 btn M+1150 M+1235 UP+RIGHT
 stick M+1150 M+1235 240 20 128 128
-btn M+1245 M+1253 SQUARE
-btn M+1260 M+1268 SQUARE
-btn M+1275 M+1283 SQUARE
+touch M+1245 M+1253 860 440
+touch M+1260 M+1268 860 440
+touch M+1275 M+1283 860 440
 
 # 8. Capture post-movement / combat 3D frame and exit cleanly (leave 50 frames for window capture)
-cap M+1280 combat
-quit M+1330
+cap M+1285 combat
+quit M+1335
 EOF
 
 ./tools/vita3k_bg_run.sh "${TMP_REPLAY}" "${OUT_PREFIX}" 140
