@@ -48,8 +48,7 @@ static so_hook hook_thumb(uintptr_t addr, uintptr_t dst) {
     h.patch_instr[1] = dst;
     sceClibMemcpy(&h.orig_instr, (void *)addr, sizeof(h.orig_instr));
     sceClibMemcpy((void *)addr, h.patch_instr, sizeof(h.patch_instr));
-    kuKernelMemProtect((void *)ALIGN_DOWN(addr, PAGE_SIZE_4K), PAGE_SIZE_4K * 2,
-                       KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC);
+    kuKernelFlushCaches((void *)addr, sizeof(h.patch_instr));
     return h;
 }
 
@@ -61,8 +60,7 @@ static so_hook hook_arm(uintptr_t addr, uintptr_t dst) {
     h.patch_instr[1] = dst;
     sceClibMemcpy(&h.orig_instr, (void *)addr, sizeof(h.orig_instr));
     sceClibMemcpy((void *)addr, h.patch_instr, sizeof(h.patch_instr));
-    kuKernelMemProtect((void *)ALIGN_DOWN(addr, PAGE_SIZE_4K), PAGE_SIZE_4K * 2,
-                       KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC);
+    kuKernelFlushCaches((void *)addr, sizeof(h.patch_instr));
     return h;
 }
 
@@ -72,10 +70,12 @@ so_hook hook_addr(uintptr_t addr, uintptr_t dst) {
 
 void so_flush_caches(const so_module *mod) {
     if (!mod || !mod->text_base || !mod->text_size) return;
-    uintptr_t start = ALIGN_DOWN(mod->text_base, PAGE_SIZE_4K);
-    size_t len = ALIGN_UP(mod->text_base + mod->text_size, PAGE_SIZE_4K) - start;
-    kuKernelMemProtect((void *)start, len,
-                       KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC);
+    // Real hardware: code written through the D-cache must be cleaned to memory and the
+    // I-cache invalidated before it is executed. Vita3K hides a missing flush.
+    if (mod->reserve_base && mod->reserve_size)
+        kuKernelFlushCaches((void *)mod->reserve_base, mod->reserve_size);
+    else
+        kuKernelFlushCaches((void *)mod->text_base, mod->text_size);
 }
 
 int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr) {
@@ -152,10 +152,12 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
     mod->reserve_size = ALIGN_UP(mod->patch_size + img_span, 0x100000u); // 1 MB align for Vita memblock
 
     void *res_ptr = NULL;
-    mod->reserve_blockid = kuKernelMemReserve(&res_ptr, mod->reserve_size, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW);
+    mod->reserve_blockid = sceKernelAllocMemBlock("so_rwx", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, mod->reserve_size, NULL);
+    if (mod->reserve_blockid >= 0)
+        sceKernelGetMemBlockBase(mod->reserve_blockid, &res_ptr);
     if (mod->reserve_blockid < 0 || !res_ptr) {
         sceKernelFreeMemBlock(so_blockid);
-        LOGE("so_file_load: kuKernelMemReserve(%u B) failed: 0x%08x", (unsigned)mod->reserve_size, mod->reserve_blockid);
+        LOGE("so_file_load: sceKernelAllocMemBlock(%u B) failed: 0x%08x", (unsigned)mod->reserve_size, mod->reserve_blockid);
         return mod->reserve_blockid < 0 ? mod->reserve_blockid : -5;
     }
 
@@ -164,25 +166,17 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
     mod->patch_head = mod->patch_base;
     mod->load_addr = mod->reserve_base + mod->patch_size - min_va;
 
-    int rc = kuKernelMemCommit((void *)mod->patch_base, mod->patch_size,
-                               KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC, NULL);
+    // Patch arena + whole image are one block: make all of it RWX once.
+    int rc = kuKernelMemProtect((void *)mod->reserve_base, mod->reserve_size,
+                                KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC);
     if (rc < 0) {
-        LOGE("so_file_load: commit patch arena failed: 0x%08x", rc);
+        LOGE("so_file_load: kuKernelMemProtect RWX (%u B @ 0x%08x) failed: 0x%08x",
+             (unsigned)mod->reserve_size, (unsigned)mod->reserve_base, rc);
         sceKernelFreeMemBlock(so_blockid);
         return rc;
     }
 
-    // Commit entire image span once with RWX, then tighten non-exec segments after loading.
-    // This cleanly avoids page-overlap issues between adjacent PT_LOAD segments.
     uintptr_t img_base = mod->load_addr + min_va;
-    rc = kuKernelMemCommit((void *)img_base, img_span,
-                           KU_KERNEL_PROT_READ | KU_KERNEL_PROT_WRITE | KU_KERNEL_PROT_EXEC, NULL);
-    if (rc < 0) {
-        LOGE("so_file_load: commit image (%u B @ 0x%08x) failed: 0x%08x",
-             (unsigned)img_span, (unsigned)img_base, rc);
-        sceKernelFreeMemBlock(so_blockid);
-        return rc;
-    }
     sceClibMemset((void *)img_base, 0, img_span);
 
     uintptr_t dyn_va = 0;
