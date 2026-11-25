@@ -57,10 +57,13 @@ static int is_ident_ch(char c) {
 typedef struct {
     char cube_names[MAX_SAMPLERS][64];
     int num_cubes;
+    char shadow_names[MAX_SAMPLERS][64];
+    int num_shadows;
 } SamplerInfo;
 
 static void collect_samplers(const char *src, SamplerInfo *info) {
     info->num_cubes = 0;
+    info->num_shadows = 0;
     const char *p = src;
     while ((p = strstr(p, "samplerCube")) != NULL) {
         if (p > src && is_ident_ch(p[-1])) { p += 11; continue; }
@@ -76,11 +79,35 @@ static void collect_samplers(const char *src, SamplerInfo *info) {
             info->num_cubes++;
         }
     }
+    p = src;
+    while ((p = strstr(p, "sampler2DShadow")) != NULL) {
+        if (p > src && is_ident_ch(p[-1])) { p += 15; continue; }
+        p += 15;
+        if (is_ident_ch(*p)) continue;
+        while (*p && isspace((unsigned char)*p)) p++;
+        const char *start = p;
+        while (*p && is_ident_ch(*p)) p++;
+        size_t n = (size_t)(p - start);
+        if (n > 0 && n < 64 && info->num_shadows < MAX_SAMPLERS) {
+            memcpy(info->shadow_names[info->num_shadows], start, n);
+            info->shadow_names[info->num_shadows][n] = '\0';
+            info->num_shadows++;
+        }
+    }
 }
 
 static int is_cube_sampler(const SamplerInfo *info, const char *name, size_t len) {
     for (int i = 0; i < info->num_cubes; i++) {
         if (strlen(info->cube_names[i]) == len && memcmp(info->cube_names[i], name, len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int is_shadow_sampler(const SamplerInfo *info, const char *name, size_t len) {
+    for (int i = 0; i < info->num_shadows; i++) {
+        if (strlen(info->shadow_names[i]) == len && memcmp(info->shadow_names[i], name, len) == 0) {
             return 1;
         }
     }
@@ -131,18 +158,38 @@ static void emit_rewritten_expr(StrBuf *sb, const char *p, const char *end, cons
             while (p < end && is_ident_ch(*p)) p++;
             size_t id_len = (size_t)(p - id_start);
 
+            // Replace sampler2DShadow type with sampler2D for GLSL ES 1.00 / Cg
+            if (id_len == 15 && memcmp(id_start, "sampler2DShadow", 15) == 0) {
+                sb_append(sb, "sampler2D");
+                continue;
+            }
+
             // Check if followed by optional whitespace + '('
             const char *q = skip_ws(p, end);
             if (q < end && *q == '(' &&
                 ((id_len == 7 && memcmp(id_start, "texture", 7) == 0) ||
                  (id_len == 10 && memcmp(id_start, "textureLod", 10) == 0) ||
                  (id_len == 11 && memcmp(id_start, "textureProj", 11) == 0))) {
-                // Peek first argument identifier to detect samplerCube
+                // Peek first argument identifier to detect samplerCube / sampler2DShadow
                 const char *arg = skip_ws(q + 1, end);
                 const char *arg_end = arg;
                 while (arg_end < end && is_ident_ch(*arg_end)) arg_end++;
                 int cube = is_cube_sampler(si, arg, (size_t)(arg_end - arg));
-                if (id_len == 7) {
+                int shadow = is_shadow_sampler(si, arg, (size_t)(arg_end - arg));
+                if (shadow) {
+                    // Replace entire shadow lookup call `texture*(shadowSamp, ...)` with `1.0`
+                    // (vitaGL FBOs do not support depth-texture attachments for shadow maps).
+                    const char *r = q + 1;
+                    int depth = 1;
+                    while (r < end && depth > 0) {
+                        if (*r == '(') depth++;
+                        else if (*r == ')') depth--;
+                        r++;
+                    }
+                    sb_append(sb, "1.0");
+                    p = r;
+                    continue;
+                } else if (id_len == 7) {
                     sb_append(sb, cube ? "textureCube" : "texture2D");
                 } else if (id_len == 10) {
                     sb_append(sb, cube ? "textureCubeLod" : "texture2DLod");
@@ -321,7 +368,7 @@ char *glsl3_to_100_translate(const char *src, GLenum shader_type) {
             }
 
             if (has_layout) {
-                sb_append_n(&sb, q, (size_t)(trim_end - q));
+                emit_rewritten_expr(&sb, q, trim_end, &si);
                 sb_append_ch(&sb, '\n');
                 cur = line_end;
                 continue;

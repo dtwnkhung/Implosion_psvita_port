@@ -53,11 +53,11 @@ static const GLubyte *gl_shim_GetString(GLenum name) {
         case GL_RENDERER:
             return (const GLubyte *)"PowerVR SGX 543MP4+ (vitaGL)";
         case GL_EXTENSIONS:
-            return (const GLubyte *)"GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth24 GL_OES_depth_texture "
+            return (const GLubyte *)"GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth24 "
                                     "GL_OES_packed_depth_stencil GL_OES_rgb8_rgba8 GL_OES_standard_derivatives "
                                     "GL_OES_texture_npot GL_OES_vertex_half_float GL_OES_vertex_array_object "
                                     "GL_EXT_texture_filter_anisotropic GL_EXT_discard_framebuffer "
-                                    "GL_EXT_color_buffer_half_float GL_EXT_texture_rg";
+                                    "GL_EXT_texture_rg";
         default:
             return glGetString(name);
     }
@@ -68,7 +68,6 @@ static const GLubyte *gl_shim_GetStringi(GLenum name, GLuint index) {
         static const char *exts[] = {
             "GL_OES_compressed_ETC1_RGB8_texture",
             "GL_OES_depth24",
-            "GL_OES_depth_texture",
             "GL_OES_packed_depth_stencil",
             "GL_OES_rgb8_rgba8",
             "GL_OES_standard_derivatives",
@@ -77,7 +76,6 @@ static const GLubyte *gl_shim_GetStringi(GLenum name, GLuint index) {
             "GL_OES_vertex_array_object",
             "GL_EXT_texture_filter_anisotropic",
             "GL_EXT_discard_framebuffer",
-            "GL_EXT_color_buffer_half_float",
             "GL_EXT_texture_rg"
         };
         if (index < sizeof(exts) / sizeof(exts[0])) return (const GLubyte *)exts[index];
@@ -94,7 +92,10 @@ static void gl_shim_GetIntegerv(GLenum pname, GLint *params) {
         case 0x821C: // GL_MINOR_VERSION
             *params = 0; return;
         case 0x821D: // GL_NUM_EXTENSIONS
-            *params = 13; return;
+            *params = 11; return;
+        case 0x87FF: // GL_NUM_PROGRAM_BINARY_FORMATS
+        case 0x80A8: // GL_SAMPLE_BUFFERS
+            *params = 0; return;
         case 0x8B4A: // GL_MAX_VERTEX_UNIFORM_COMPONENTS
             *params = 1024; return;
         case 0x8B49: // GL_MAX_FRAGMENT_UNIFORM_COMPONENTS
@@ -236,9 +237,7 @@ static void gl_shim_CompressedTexSubImage2D(GLenum t, GLint l, GLint xo, GLint y
 static void gl_shim_CompressedTexSubImage3D(GLenum t, GLint l, GLint xo, GLint yo, GLint zo, GLsizei w, GLsizei h, GLsizei dep, GLenum f, GLsizei sz, const void *d) {
     (void)t; (void)l; (void)xo; (void)yo; (void)zo; (void)w; (void)h; (void)dep; (void)f; (void)sz; (void)d;
 }
-static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr sz) {
-    (void)rt; (void)wt; (void)ro; (void)wo; (void)sz;
-}
+static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr sz);
 static void gl_shim_FramebufferTextureLayer(GLenum t, GLenum a, GLuint tex, GLint l, GLint layer) {
     (void)layer;
     glFramebufferTexture2D(t, a, GL_TEXTURE_2D, tex, l);
@@ -334,34 +333,43 @@ typedef struct {
     char name[64];
 } pending_attrib_bind_t;
 
-#define MAX_PENDING_ATTRIB_BINDS 256
+#define MAX_PENDING_ATTRIB_BINDS 512
 static pending_attrib_bind_t g_pending_attribs[MAX_PENDING_ATTRIB_BINDS];
 static int g_pending_attrib_cnt = 0;
 
 static void gl_shim_BindAttribLocation(GLuint prog, GLuint idx, const GLchar *name) {
     if (!name) return;
-    // vitaGL dereferences p->vshader->is_glsl in VGL_MODE_POSTPONED; if shaders aren't attached yet,
-    // queue the binding and replay it right before glLinkProgram().
-    GLuint shads[4] = {0};
-    GLsizei scnt = 0;
-    glGetAttachedShaders(prog, 4, &scnt, shads);
-    if (scnt == 0) {
-        for (int i = 0; i < g_pending_attrib_cnt; i++) {
-            if (g_pending_attribs[i].prog == prog && strcmp(g_pending_attribs[i].name, name) == 0) {
-                g_pending_attribs[i].idx = idx;
-                return;
-            }
+    // Always remember per-program attribute bindings so they survive detach/re-attach/re-link
+    // and replay cleanly after both shaders are attached in VGL_MODE_POSTPONED.
+    int found = 0;
+    for (int i = 0; i < g_pending_attrib_cnt; i++) {
+        if (g_pending_attribs[i].prog == prog && strcmp(g_pending_attribs[i].name, name) == 0) {
+            g_pending_attribs[i].idx = idx;
+            found = 1;
+            break;
         }
-        if (g_pending_attrib_cnt < MAX_PENDING_ATTRIB_BINDS) {
-            g_pending_attribs[g_pending_attrib_cnt].prog = prog;
-            g_pending_attribs[g_pending_attrib_cnt].idx = idx;
-            strncpy(g_pending_attribs[g_pending_attrib_cnt].name, name, 63);
-            g_pending_attribs[g_pending_attrib_cnt].name[63] = '\0';
-            g_pending_attrib_cnt++;
-        }
-        return;
     }
-    glBindAttribLocation(prog, idx, name);
+    if (!found && g_pending_attrib_cnt < MAX_PENDING_ATTRIB_BINDS) {
+        g_pending_attribs[g_pending_attrib_cnt].prog = prog;
+        g_pending_attribs[g_pending_attrib_cnt].idx = idx;
+        strncpy(g_pending_attribs[g_pending_attrib_cnt].name, name, 63);
+        g_pending_attribs[g_pending_attrib_cnt].name[63] = '\0';
+        g_pending_attrib_cnt++;
+    }
+    // Always defer actual glBindAttribLocation to gl_shim_LinkProgram so vitaGL's
+    // p->glsl_attr_map never receives duplicate entries (max VERTEX_ATTRIBS_NUM=16).
+}
+
+static void gl_shim_DeleteProgram(GLuint prog) {
+    int write_pos = 0;
+    for (int i = 0; i < g_pending_attrib_cnt; i++) {
+        if (g_pending_attribs[i].prog != prog) {
+            if (write_pos != i) g_pending_attribs[write_pos] = g_pending_attribs[i];
+            write_pos++;
+        }
+    }
+    g_pending_attrib_cnt = write_pos;
+    glDeleteProgram(prog);
 }
 
 static void gl_shim_GetProgramiv(GLuint prog, GLenum pname, GLint *params) {
@@ -374,8 +382,7 @@ static void gl_shim_GetProgramiv(GLuint prog, GLenum pname, GLint *params) {
 
 static void gl_shim_LinkProgram(GLuint program) {
     uint32_t idx = ++g_prog_link_cnt;
-    // Replay any queued glBindAttribLocation calls for this program before linking
-    int write_pos = 0;
+    // Replay all recorded glBindAttribLocation bindings for this program before linking
     for (int i = 0; i < g_pending_attrib_cnt; i++) {
         if (g_pending_attribs[i].prog == program) {
             if (idx <= 5) {
@@ -383,12 +390,8 @@ static void gl_shim_LinkProgram(GLuint program) {
                      program, g_pending_attribs[i].idx, g_pending_attribs[i].name);
             }
             glBindAttribLocation(program, g_pending_attribs[i].idx, g_pending_attribs[i].name);
-        } else {
-            if (write_pos != i) g_pending_attribs[write_pos] = g_pending_attribs[i];
-            write_pos++;
         }
     }
-    g_pending_attrib_cnt = write_pos;
 
     glLinkProgram(program);
     GLint ok = 0;
@@ -530,6 +533,42 @@ static void gl_shim_GetBufferParameteriv(GLenum target, GLenum pname, GLint *par
     glGetBufferParameteriv(target, pname, params);
 }
 
+static GLuint resolve_buf_for_target(GLenum target) {
+    if (target == GL_COPY_READ_BUFFER_ES3)  return g_bound_copy_read_buf;
+    if (target == GL_COPY_WRITE_BUFFER_ES3) return g_bound_copy_write_buf;
+    if (target == GL_ARRAY_BUFFER)          return g_bound_array_buf;
+    GLint b = 0;
+    if (target == GL_ELEMENT_ARRAY_BUFFER) {
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &b);
+        return (GLuint)b;
+    }
+    return 0;
+}
+
+static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintptr wo, GLsizeiptr sz) {
+    static int copy_logs = 0;
+    if (++copy_logs <= 10) {
+        LOGI("[GL] CopyBufferSubData(rt=0x%x wt=0x%x ro=%ld wo=%ld sz=%ld)",
+             rt, wt, (long)ro, (long)wo, (long)sz);
+    }
+    if (sz <= 0) return;
+    GLuint rbuf = resolve_buf_for_target(rt);
+    GLuint wbuf = resolve_buf_for_target(wt);
+    if (!rbuf || !wbuf) return;
+    void *tmp = malloc((size_t)sz);
+    if (!tmp) return;
+    glBindBuffer(GL_ARRAY_BUFFER, rbuf);
+    void *src = glMapBufferRange(GL_ARRAY_BUFFER, ro, sz, GL_MAP_READ_BIT);
+    if (src) {
+        memcpy(tmp, src, (size_t)sz);
+        glUnmapBuffer(GL_ARRAY_BUFFER);
+        glBindBuffer(GL_ARRAY_BUFFER, wbuf);
+        glBufferSubData(GL_ARRAY_BUFFER, wo, sz, tmp);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
+    free(tmp);
+}
+
 #define MAX_TRACKED_TEX 4096
 static GLenum g_tex_swizzle[MAX_TRACKED_TEX][4];
 static GLuint g_bound_tex_2d = 0;
@@ -555,8 +594,61 @@ static uint8_t eval_swizzle(GLenum sw, uint8_t r, uint8_t g, uint8_t b, uint8_t 
     }
 }
 
+static uint8_t fp16_to_u8(uint16_t h) {
+    uint32_t sign = (h >> 15) & 1u;
+    uint32_t exp  = (h >> 10) & 0x1Fu;
+    uint32_t frac = h & 0x3FFu;
+    if (sign || (exp == 0 && frac == 0)) return 0;
+    if (exp == 31) return 255;
+    float v;
+    if (exp == 0) {
+        v = (float)frac * (1.0f / (1024.0f * 16384.0f));
+    } else {
+        union { uint32_t u; float f; } uf;
+        uf.u = ((exp + 112u) << 23) | (frac << 13);
+        v = uf.f;
+    }
+    if (v <= 0.0f) return 0;
+    if (v >= 1.0f) return 255;
+    return (uint8_t)(v * 255.0f + 0.5f);
+}
+
 static uint8_t *convert_to_rgba8(GLuint tex, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
-    if (!data || w <= 0 || h <= 0 || type != GL_UNSIGNED_BYTE) return NULL;
+    if (!data || w <= 0 || h <= 0) return NULL;
+    if (type == 0x140B /* GL_HALF_FLOAT */ || type == 0x8D61 /* GL_HALF_FLOAT_OES */) {
+        size_t npix = (size_t)w * (size_t)h;
+        uint8_t *dst = (uint8_t *)malloc(npix * 4);
+        if (!dst) return NULL;
+        const uint16_t *src = (const uint16_t *)data;
+        if (fmt == GL_RGBA) {
+            for (size_t i = 0; i < npix; i++) {
+                dst[i*4+0] = fp16_to_u8(src[i*4+0]);
+                dst[i*4+1] = fp16_to_u8(src[i*4+1]);
+                dst[i*4+2] = fp16_to_u8(src[i*4+2]);
+                dst[i*4+3] = fp16_to_u8(src[i*4+3]);
+            }
+        } else if (fmt == GL_RGB) {
+            for (size_t i = 0; i < npix; i++) {
+                dst[i*4+0] = fp16_to_u8(src[i*3+0]);
+                dst[i*4+1] = fp16_to_u8(src[i*3+1]);
+                dst[i*4+2] = fp16_to_u8(src[i*3+2]);
+                dst[i*4+3] = 255;
+            }
+        } else if (fmt == 0x8227 /* GL_RG */) {
+            for (size_t i = 0; i < npix; i++) {
+                dst[i*4+0] = fp16_to_u8(src[i*2+0]);
+                dst[i*4+1] = fp16_to_u8(src[i*2+1]);
+                dst[i*4+2] = 0; dst[i*4+3] = 255;
+            }
+        } else {
+            for (size_t i = 0; i < npix; i++) {
+                uint8_t v = fp16_to_u8(src[i]);
+                dst[i*4+0] = v; dst[i*4+1] = v; dst[i*4+2] = v; dst[i*4+3] = 255;
+            }
+        }
+        return dst;
+    }
+    if (type != GL_UNSIGNED_BYTE) return NULL;
     if (fmt != 0x1903 /* GL_RED */ && fmt != 0x8227 /* GL_RG */ &&
         fmt != GL_ALPHA && fmt != GL_LUMINANCE && fmt != GL_LUMINANCE_ALPHA && fmt != GL_RGB) {
         return NULL;
@@ -621,7 +713,8 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         free(conv);
         return;
     }
-    if (ifmt == 0x8229 /* GL_R8 */ || ifmt == 0x822B /* GL_RG8 */ || ifmt == 0x8058 /* GL_RGBA8 */ || ifmt == 0x8051 /* GL_RGB8 */) {
+    if (ifmt == 0x8229 /* GL_R8 */ || ifmt == 0x822B /* GL_RG8 */ || ifmt == 0x8058 /* GL_RGBA8 */ || ifmt == 0x8051 /* GL_RGB8 */ ||
+        ifmt == 0x881A /* GL_RGBA16F */ || ifmt == 0x881B /* GL_RGB16F */ || ifmt == 0x822D /* GL_R16F */ || ifmt == 0x822F /* GL_RG16F */) {
         ifmt = GL_RGBA;
         if (!data) { fmt = GL_RGBA; type = GL_UNSIGNED_BYTE; }
     }
@@ -777,6 +870,7 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glFlushMappedBufferRange") == 0 || strcmp(procname, "glFlushMappedBufferRangeEXT") == 0) return (void *)gl_shim_FlushMappedBufferRange;
     if (strcmp(procname, "glGetBufferParameteriv") == 0) return (void *)gl_shim_GetBufferParameteriv;
     if (strcmp(procname, "glBindAttribLocation") == 0) return (void *)gl_shim_BindAttribLocation;
+    if (strcmp(procname, "glDeleteProgram") == 0) return (void *)gl_shim_DeleteProgram;
     if (strcmp(procname, "glGetProgramiv") == 0) return (void *)gl_shim_GetProgramiv;
     if (strcmp(procname, "glBindTexture") == 0) return (void *)gl_shim_BindTexture;
     if (strcmp(procname, "glDeleteTextures") == 0) return (void *)gl_shim_DeleteTextures;
