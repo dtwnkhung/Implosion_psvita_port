@@ -1,5 +1,7 @@
 #include "jni/unity_jni.h"
 #include "reimpl/fmod_vita.h"
+#include "reimpl/input_vita.h"
+#include "reimpl/prefs_store.h"
 #include "reimpl/logger.h"
 
 #include <FalsoJNI_Impl.h>
@@ -200,7 +202,13 @@ static jboolean m_fmod_isRunning(jmethodID id, va_list args) {
     return fmod_vita_is_running() ? JNI_TRUE : JNI_FALSE;
 }
 static jobject m_getClassLoader(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_generic; }
-static jobject m_getName(jmethodID id, va_list args) { (void)id; (void)args; return make_jstr("com.unity3d.player.UnityPlayer"); }
+static jobject m_getName(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (fjni_cur_this == input_vita_get_device_obj()) {
+        return make_jstr("PS Vita Controller");
+    }
+    return make_jstr("com.unity3d.player.UnityPlayer");
+}
 static jobject m_getObbFilePath(jmethodID id, va_list args) {
     (void)id; (void)args;
     return make_jstr(DATA_PATH "main.200463000.com.rayark.implosion.obb");
@@ -209,9 +217,223 @@ static jobject m_retEmptyArray(jmethodID id, va_list args) {
     (void)id; (void)args;
     return (jobject)jni->NewObjectArray(&jni, 0, NULL, NULL);
 }
-static jobject m_retEmptyIntArray(jmethodID id, va_list args) {
+static jobject m_getDeviceIds(jmethodID id, va_list args) {
     (void)id; (void)args;
-    return (jobject)jni->NewIntArray(&jni, 0);
+    jintArray arr = jni->NewIntArray(&jni, 1);
+    jint dev_id = 1;
+    jni->SetIntArrayRegion(&jni, arr, 0, 1, &dev_id);
+    return (jobject)arr;
+}
+static jobject m_getInputDevice(jmethodID id, va_list args) {
+    (void)id;
+    jint dev_id = va_arg(args, jint);
+    return (dev_id == 1) ? input_vita_get_device_obj() : NULL;
+}
+static jobject m_getMotionRanges(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return input_vita_get_motion_range_list_obj();
+}
+static jobject m_getMotionRange(jmethodID id, va_list args) {
+    (void)id;
+    jint axis = va_arg(args, jint);
+    for (int i = 0; i < input_vita_range_count(); i++) {
+        jobject mr = input_vita_range_get(i);
+        if (input_vita_range_get_axis(mr) == axis) return mr;
+    }
+    return NULL;
+}
+static jint m_getSources(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return 0x01000601; // SOURCE_GAMEPAD | SOURCE_JOYSTICK | SOURCE_DPAD
+}
+static jint m_list_size(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (fjni_cur_this == input_vita_get_motion_range_list_obj()) return input_vita_range_count();
+    return 0;
+}
+static jobject m_list_get(jmethodID id, va_list args) {
+    (void)id;
+    jint idx = va_arg(args, jint);
+    if (fjni_cur_this == input_vita_get_motion_range_list_obj()) return input_vita_range_get(idx);
+    return NULL;
+}
+static jobject m_iter_next(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (fjni_cur_this == input_vita_get_motion_range_iter_obj()) return input_vita_iter_next();
+    return NULL;
+}
+static jint m_mr_getAxis(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_axis(fjni_cur_this); }
+static jfloat m_mr_getMin(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_min(fjni_cur_this); }
+static jfloat m_mr_getMax(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_max(fjni_cur_this); }
+static jfloat m_mr_getFlat(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_flat(fjni_cur_this); }
+static jfloat m_mr_getFuzz(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_range_get_fuzz(fjni_cur_this); }
+static jfloat m_mr_getRange(jmethodID id, va_list args) { (void)id; (void)args; return 2.0f; }
+
+// MotionEvent / KeyEvent JNI getters
+static jobject m_me_obtain(jmethodID id, va_list args) {
+    (void)id;
+    jobject src = va_arg(args, jobject);
+    return input_vita_me_obtain(src);
+}
+static jobject m_getDescriptor(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return make_jstr("psvita-controller-0001");
+}
+static jobject m_str_init(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    return make_jstr("");
+}
+static jint m_ie_getAction(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (input_vita_is_key_event(fjni_cur_this)) return input_vita_ke_get_action(fjni_cur_this);
+    return input_vita_me_get_action(fjni_cur_this);
+}
+static jint m_me_getActionMasked(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_action_masked(fjni_cur_this); }
+static jint m_me_getActionIndex(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_action_index(fjni_cur_this); }
+static jint m_ie_getSource(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (input_vita_is_motion_range(fjni_cur_this)) return input_vita_range_get_source(fjni_cur_this);
+    if (input_vita_is_key_event(fjni_cur_this)) return input_vita_ke_get_source(fjni_cur_this);
+    return input_vita_me_get_source(fjni_cur_this);
+}
+static jint m_ie_getDeviceId(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (input_vita_is_key_event(fjni_cur_this)) return input_vita_ke_get_device_id(fjni_cur_this);
+    return input_vita_me_get_device_id(fjni_cur_this);
+}
+static jlong m_ie_getEventTime(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (input_vita_is_key_event(fjni_cur_this)) return input_vita_ke_get_event_time(fjni_cur_this);
+    return input_vita_me_get_event_time(fjni_cur_this);
+}
+static jint m_me_getPointerCount(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_pointer_count(fjni_cur_this); }
+static jint m_me_getPointerId(jmethodID id, va_list args) {
+    (void)id;
+    jint idx = va_arg(args, jint);
+    return input_vita_me_get_pointer_id(fjni_cur_this, idx);
+}
+static jfloat m_me_getX0(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_x(fjni_cur_this, 0); }
+static jfloat m_me_getX1(jmethodID id, va_list args) { (void)id; jint i = va_arg(args, jint); return input_vita_me_get_x(fjni_cur_this, i); }
+static jfloat m_me_getY0(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_y(fjni_cur_this, 0); }
+static jfloat m_me_getY1(jmethodID id, va_list args) { (void)id; jint i = va_arg(args, jint); return input_vita_me_get_y(fjni_cur_this, i); }
+static jfloat m_me_getPressure0(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_me_get_pressure(fjni_cur_this, 0); }
+static jfloat m_me_getPressure1(jmethodID id, va_list args) { (void)id; jint i = va_arg(args, jint); return input_vita_me_get_pressure(fjni_cur_this, i); }
+static jint m_me_getToolType(jmethodID id, va_list args) { (void)id; jint i = va_arg(args, jint); return input_vita_me_get_tool_type(fjni_cur_this, i); }
+static jfloat m_me_getAxisValue1(jmethodID id, va_list args) { (void)id; jint ax = va_arg(args, jint); return input_vita_me_get_axis_value(fjni_cur_this, ax, 0); }
+static jfloat m_me_getAxisValue2(jmethodID id, va_list args) {
+    (void)id;
+    jint ax = va_arg(args, jint);
+    jint pi = va_arg(args, jint);
+    return input_vita_me_get_axis_value(fjni_cur_this, ax, pi);
+}
+static jint m_ke_getKeyCode(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_ke_get_key_code(fjni_cur_this); }
+static jint m_ke_getScanCode(jmethodID id, va_list args) { (void)id; (void)args; return input_vita_ke_get_scan_code(fjni_cur_this); }
+static jfloat m_ret0_float(jmethodID id, va_list args) { (void)id; (void)args; return 0.0f; }
+
+// Persistent SharedPreferences helpers
+static jint m_prefs_getInt(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    jint defv = va_arg(args, jint);
+    if (fjni_cur_this != (jobject)&g_obj_prefs || !jkey) return defv;
+    const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+    jint res = k ? (jint)prefs_store_get_int(k, (int)defv) : defv;
+    if (k) jni->ReleaseStringUTFChars(&jni, jkey, (char *)k);
+    return res;
+}
+static jfloat m_prefs_getFloat(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    double defv = va_arg(args, double);
+    if (fjni_cur_this != (jobject)&g_obj_prefs || !jkey) return (jfloat)defv;
+    const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+    jfloat res = k ? (jfloat)prefs_store_get_float(k, (float)defv) : (jfloat)defv;
+    if (k) jni->ReleaseStringUTFChars(&jni, jkey, (char *)k);
+    return res;
+}
+static jboolean m_prefs_getBool(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    jboolean defv = (jboolean)va_arg(args, int);
+    if (fjni_cur_this != (jobject)&g_obj_prefs || !jkey) return defv;
+    const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+    jboolean res = k ? (prefs_store_get_bool(k, defv != 0) ? JNI_TRUE : JNI_FALSE) : defv;
+    if (k) jni->ReleaseStringUTFChars(&jni, jkey, (char *)k);
+    return res;
+}
+static jboolean m_prefs_contains(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    if (!jkey) return JNI_FALSE;
+    const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+    jboolean res = (k && prefs_store_contains(k)) ? JNI_TRUE : JNI_FALSE;
+    if (k) jni->ReleaseStringUTFChars(&jni, jkey, (char *)k);
+    return res;
+}
+static jobject m_prefs_putInt(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    jint val = va_arg(args, jint);
+    if (jkey) {
+        const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+        if (k) { prefs_store_put_int(k, (int)val); jni->ReleaseStringUTFChars(&jni, jkey, (char *)k); }
+    }
+    return (jobject)&g_obj_prefs_editor;
+}
+static jobject m_prefs_putFloat(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    double val = va_arg(args, double);
+    if (jkey) {
+        const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+        if (k) { prefs_store_put_float(k, (float)val); jni->ReleaseStringUTFChars(&jni, jkey, (char *)k); }
+    }
+    return (jobject)&g_obj_prefs_editor;
+}
+static jobject m_prefs_putBool(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    jboolean val = (jboolean)va_arg(args, int);
+    if (jkey) {
+        const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+        if (k) { prefs_store_put_bool(k, val != 0); jni->ReleaseStringUTFChars(&jni, jkey, (char *)k); }
+    }
+    return (jobject)&g_obj_prefs_editor;
+}
+static jobject m_prefs_putString(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    jstring jval = va_arg(args, jstring);
+    if (jkey) {
+        const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+        const char *v = jval ? jni->GetStringUTFChars(&jni, jval, NULL) : "";
+        if (k) { prefs_store_put_string(k, v ? v : ""); jni->ReleaseStringUTFChars(&jni, jkey, (char *)k); }
+        if (jval && v) jni->ReleaseStringUTFChars(&jni, jval, (char *)v);
+    }
+    return (jobject)&g_obj_prefs_editor;
+}
+static jobject m_prefs_remove(jmethodID id, va_list args) {
+    (void)id;
+    jstring jkey = va_arg(args, jstring);
+    if (jkey) {
+        const char *k = jni->GetStringUTFChars(&jni, jkey, NULL);
+        if (k) { prefs_store_remove(k); jni->ReleaseStringUTFChars(&jni, jkey, (char *)k); }
+    }
+    return (jobject)&g_obj_prefs_editor;
+}
+static jobject m_prefs_clear(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    prefs_store_clear();
+    return (jobject)&g_obj_prefs_editor;
+}
+static void m_prefs_apply(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    prefs_store_save();
+}
+static jboolean m_prefs_commit(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    prefs_store_save();
+    return JNI_TRUE;
 }
 static jobject m_getInstallerPkg(jmethodID id, va_list args) {
     (void)id; (void)args;
@@ -290,7 +512,11 @@ static jobject get_string_impl(jobject self, jobject arg0, jobject arg1) {
         return res;
     }
     if (self == (jobject)&g_obj_prefs) {
-        return arg1 ? arg1 : (jobject)make_jstr("");
+        const char *k = arg0 ? jni->GetStringUTFChars(&jni, (jstring)arg0, NULL) : NULL;
+        const char *stored = k ? prefs_store_get_string(k, NULL) : NULL;
+        jobject res = stored ? (jobject)make_jstr(stored) : (arg1 ? arg1 : (jobject)make_jstr(""));
+        if (arg0 && k) jni->ReleaseStringUTFChars(&jni, (jstring)arg0, (char *)k);
+        return res;
     }
     return make_jstr("psvita-implosion-0001");
 }
@@ -424,7 +650,21 @@ static jobject m_retPrefs(jmethodID id, va_list args) { (void)id; (void)args; re
 static jobject m_retPrefsEditor(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_prefs_editor; }
 static jobject m_retMap(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_map; }
 static jobject m_retSet(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_set; }
-static jobject m_retIterator(jmethodID id, va_list args) { (void)id; (void)args; return (jobject)&g_obj_iterator; }
+static jobject m_retIterator(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (fjni_cur_this == input_vita_get_motion_range_list_obj()) {
+        input_vita_iter_reset();
+        return input_vita_get_motion_range_iter_obj();
+    }
+    return (jobject)&g_obj_iterator;
+}
+static jboolean m_iter_hasNext(jmethodID id, va_list args) {
+    (void)id; (void)args;
+    if (fjni_cur_this == input_vita_get_motion_range_iter_obj()) {
+        return input_vita_iter_has_next() ? JNI_TRUE : JNI_FALSE;
+    }
+    return JNI_FALSE;
+}
 
 static jint m_parseInt(jmethodID id, va_list args) {
     (void)id;
@@ -660,6 +900,59 @@ enum {
     MID_fmod_startRecord,
     MID_fmod_stopRecord,
     MID_hasSystemFeature,
+    MID_prefs_getFloat,
+    MID_prefs_remove,
+    MID_prefs_clear,
+    MID_getInputDeviceIds,
+    MID_getDevice,
+    MID_getInputDevice,
+    MID_getSources,
+    MID_getMotionRanges,
+    MID_getMotionRange,
+    MID_list_size,
+    MID_list_get,
+    MID_iter_next,
+    MID_mr_getAxis,
+    MID_mr_getMin,
+    MID_mr_getMax,
+    MID_mr_getFlat,
+    MID_mr_getFuzz,
+    MID_mr_getRange,
+    MID_ie_getAction,
+    MID_me_getActionMasked,
+    MID_me_getActionIndex,
+    MID_ie_getSource,
+    MID_ie_getDeviceId,
+    MID_ie_getEventTime,
+    MID_ie_getDownTime,
+    MID_me_getPointerCount,
+    MID_me_getPointerId,
+    MID_me_getX0,
+    MID_me_getX1,
+    MID_me_getY0,
+    MID_me_getY1,
+    MID_me_getPressure0,
+    MID_me_getPressure1,
+    MID_me_getToolType,
+    MID_me_getAxisValue1,
+    MID_me_getAxisValue2,
+    MID_me_getHistorySize,
+    MID_me_getButtonState,
+    MID_ie_getMetaState,
+    MID_ie_getFlags,
+    MID_ke_getKeyCode,
+    MID_ke_getScanCode,
+    MID_ke_getRepeatCount,
+    MID_ke_getUnicodeChar,
+    MID_ke_getCharacters,
+    MID_me_getSize,
+    MID_me_getTouchMajor,
+    MID_me_getTouchMinor,
+    MID_me_getOrientation,
+    MID_system_identityHashCode,
+    MID_me_obtain,
+    MID_getDescriptor,
+    MID_str_init,
 };
 
 enum {
@@ -715,6 +1008,15 @@ enum {
     FID_FEATURE_AUDIO_LOW_LATENCY,
     FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER,
     FID_PROPERTY_OUTPUT_SAMPLE_RATE,
+    FID_KEYCODE_VOLUME_DOWN,
+    FID_KEYCODE_VOLUME_UP,
+    FID_KEYCODE_ZOOM_OUT,
+    FID_KEYCODE_ZOOM_IN,
+    FID_KEYCODE_CAMERA,
+    FID_KEYCODE_BACK,
+    FID_KEYCODE_MENU,
+    FID_KEYCODE_HOME,
+    FID_KEYCODE_DPAD_CENTER,
 };
 
 NameToMethodID nameToMethodId[] = {
@@ -875,10 +1177,63 @@ NameToMethodID nameToMethodId[] = {
     { MID_fmod_isRunning, "isRunning", METHOD_TYPE_BOOLEAN },
     { MID_fmod_startRecord, "startAudioRecord", METHOD_TYPE_INT },
     { MID_fmod_stopRecord, "stopAudioRecord", METHOD_TYPE_VOID },
+    { MID_prefs_getFloat, "getFloat", METHOD_TYPE_FLOAT },
+    { MID_prefs_remove, "remove", METHOD_TYPE_OBJECT },
+    { MID_prefs_clear, "clear", METHOD_TYPE_OBJECT },
+    { MID_getInputDeviceIds, "getInputDeviceIds", METHOD_TYPE_OBJECT },
+    { MID_getDevice, "getDevice", METHOD_TYPE_OBJECT },
+    { MID_getInputDevice, "getInputDevice", METHOD_TYPE_OBJECT },
+    { MID_getSources, "getSources", METHOD_TYPE_INT },
+    { MID_getMotionRanges, "getMotionRanges", METHOD_TYPE_OBJECT },
+    { MID_getMotionRange, "getMotionRange", METHOD_TYPE_OBJECT },
+    { MID_list_size, "size", METHOD_TYPE_INT },
+    { MID_list_get, "get", METHOD_TYPE_OBJECT },
+    { MID_iter_next, "next", METHOD_TYPE_OBJECT },
+    { MID_mr_getAxis, "getAxis", METHOD_TYPE_INT },
+    { MID_mr_getMin, "getMin", METHOD_TYPE_FLOAT },
+    { MID_mr_getMax, "getMax", METHOD_TYPE_FLOAT },
+    { MID_mr_getFlat, "getFlat", METHOD_TYPE_FLOAT },
+    { MID_mr_getFuzz, "getFuzz", METHOD_TYPE_FLOAT },
+    { MID_mr_getRange, "getRange", METHOD_TYPE_FLOAT },
+    { MID_ie_getAction, "getAction", METHOD_TYPE_INT },
+    { MID_me_getActionMasked, "getActionMasked", METHOD_TYPE_INT },
+    { MID_me_getActionIndex, "getActionIndex", METHOD_TYPE_INT },
+    { MID_ie_getSource, "getSource", METHOD_TYPE_INT },
+    { MID_ie_getDeviceId, "getDeviceId", METHOD_TYPE_INT },
+    { MID_ie_getEventTime, "getEventTime", METHOD_TYPE_LONG },
+    { MID_ie_getDownTime, "getDownTime", METHOD_TYPE_LONG },
+    { MID_me_getPointerCount, "getPointerCount", METHOD_TYPE_INT },
+    { MID_me_getPointerId, "getPointerId", METHOD_TYPE_INT },
+    { MID_me_getX0, "getX", METHOD_TYPE_FLOAT },
+    { MID_me_getX1, "getX_i", METHOD_TYPE_FLOAT },
+    { MID_me_getY0, "getY", METHOD_TYPE_FLOAT },
+    { MID_me_getY1, "getY_i", METHOD_TYPE_FLOAT },
+    { MID_me_getPressure0, "getPressure", METHOD_TYPE_FLOAT },
+    { MID_me_getPressure1, "getPressure_i", METHOD_TYPE_FLOAT },
+    { MID_me_getToolType, "getToolType", METHOD_TYPE_INT },
+    { MID_me_getAxisValue1, "getAxisValue", METHOD_TYPE_FLOAT },
+    { MID_me_getAxisValue2, "getAxisValue_ii", METHOD_TYPE_FLOAT },
+    { MID_me_getHistorySize, "getHistorySize", METHOD_TYPE_INT },
+    { MID_me_getButtonState, "getButtonState", METHOD_TYPE_INT },
+    { MID_ie_getMetaState, "getMetaState", METHOD_TYPE_INT },
+    { MID_ie_getFlags, "getFlags", METHOD_TYPE_INT },
+    { MID_ke_getKeyCode, "getKeyCode", METHOD_TYPE_INT },
+    { MID_ke_getScanCode, "getScanCode", METHOD_TYPE_INT },
+    { MID_ke_getRepeatCount, "getRepeatCount", METHOD_TYPE_INT },
+    { MID_ke_getUnicodeChar, "getUnicodeChar", METHOD_TYPE_INT },
+    { MID_ke_getCharacters, "getCharacters", METHOD_TYPE_OBJECT },
+    { MID_me_getSize, "getSize_f", METHOD_TYPE_FLOAT },
+    { MID_me_getTouchMajor, "getTouchMajor", METHOD_TYPE_FLOAT },
+    { MID_me_getTouchMinor, "getTouchMinor", METHOD_TYPE_FLOAT },
+    { MID_me_getOrientation, "getOrientation_f", METHOD_TYPE_FLOAT },
+    { MID_system_identityHashCode, "identityHashCode", METHOD_TYPE_INT },
+    { MID_me_obtain, "obtain", METHOD_TYPE_OBJECT },
+    { MID_getDescriptor, "getDescriptor", METHOD_TYPE_OBJECT },
+    { MID_str_init, "java/lang/String/<init>", METHOD_TYPE_OBJECT },
 };
 
 MethodsBoolean methodsBoolean[] = {
-    { MID_getBoolean, m_retFalse },
+    { MID_getBoolean, m_prefs_getBool },
     { MID_retTrue, m_retTrue },
     { MID_retFalse, m_retFalse },
     { MID_showVideoPlayer, m_retFalse },
@@ -887,12 +1242,12 @@ MethodsBoolean methodsBoolean[] = {
     { MID_exists, m_retTrue },
     { MID_mkdirs, m_retTrue },
     { MID_isDirectory, m_retTrue },
-    { MID_hasNext, m_retFalse },
-    { MID_commit, m_retTrue },
+    { MID_hasNext, m_iter_hasNext },
+    { MID_commit, m_prefs_commit },
     { MID_post, m_retTrue },
     { MID_postDelayed, m_retTrue },
     { MID_equals, m_str_equals },
-    { MID_contains, m_retFalse },
+    { MID_contains, m_prefs_contains },
     { MID_hasVibrator, m_retFalse },
     { MID_handleMessage, m_retTrue },
     { MID_isBluetoothA2dpOn, m_retFalse },
@@ -906,6 +1261,24 @@ MethodsDouble methodsDouble[] = { { 0, NULL } };
 MethodsFloat methodsFloat[] = {
     { MID_getRefreshRate, m_getRefreshRate },
     { MID_getDensity, m_getDensity },
+    { MID_prefs_getFloat, m_prefs_getFloat },
+    { MID_mr_getMin, m_mr_getMin },
+    { MID_mr_getMax, m_mr_getMax },
+    { MID_mr_getFlat, m_mr_getFlat },
+    { MID_mr_getFuzz, m_mr_getFuzz },
+    { MID_mr_getRange, m_mr_getRange },
+    { MID_me_getX0, m_me_getX0 },
+    { MID_me_getX1, m_me_getX1 },
+    { MID_me_getY0, m_me_getY0 },
+    { MID_me_getY1, m_me_getY1 },
+    { MID_me_getPressure0, m_me_getPressure0 },
+    { MID_me_getPressure1, m_me_getPressure1 },
+    { MID_me_getAxisValue1, m_me_getAxisValue1 },
+    { MID_me_getAxisValue2, m_me_getAxisValue2 },
+    { MID_me_getSize, m_ret0_float },
+    { MID_me_getTouchMajor, m_ret0_float },
+    { MID_me_getTouchMinor, m_ret0_float },
+    { MID_me_getOrientation, m_ret0_float },
 };
 MethodsInt methodsInt[] = {
     { MID_getWidth, m_getWidth },
@@ -913,16 +1286,38 @@ MethodsInt methodsInt[] = {
     { MID_getRotation, m_getRotation },
     { MID_getNetworkConnectivity, m_ret0_int },
     { MID_getSplashMode, m_ret0_int },
-    { MID_getInt, m_ret0_int },
+    { MID_getInt, m_prefs_getInt },
     { MID_retZeroInt, m_ret1_int },
     { MID_string_length, m_string_length },
     { MID_getDisplayId, m_ret0_int },
     { MID_checkCallingOrSelfPermission, m_ret0_int },
     { MID_parseInt, m_parseInt },
     { MID_fmod_startRecord, m_ret0_int },
+    { MID_getSources, m_getSources },
+    { MID_list_size, m_list_size },
+    { MID_mr_getAxis, m_mr_getAxis },
+    { MID_ie_getAction, m_ie_getAction },
+    { MID_me_getActionMasked, m_me_getActionMasked },
+    { MID_me_getActionIndex, m_me_getActionIndex },
+    { MID_ie_getSource, m_ie_getSource },
+    { MID_ie_getDeviceId, m_ie_getDeviceId },
+    { MID_me_getPointerCount, m_me_getPointerCount },
+    { MID_me_getPointerId, m_me_getPointerId },
+    { MID_me_getToolType, m_me_getToolType },
+    { MID_me_getHistorySize, m_ret0_int },
+    { MID_me_getButtonState, m_ret0_int },
+    { MID_ie_getMetaState, m_ret0_int },
+    { MID_ie_getFlags, m_ret0_int },
+    { MID_ke_getKeyCode, m_ke_getKeyCode },
+    { MID_ke_getScanCode, m_ke_getScanCode },
+    { MID_ke_getRepeatCount, m_ret0_int },
+    { MID_ke_getUnicodeChar, m_ret0_int },
+    { MID_system_identityHashCode, m_ret1_int },
 };
 MethodsLong methodsLong[] = {
     { MID_getLong, m_ret0_long },
+    { MID_ie_getEventTime, m_ie_getEventTime },
+    { MID_ie_getDownTime, m_ie_getEventTime },
 };
 MethodsObject methodsObject[] = {
     { MID_getPackageName, m_getPackageName },
@@ -981,10 +1376,12 @@ MethodsObject methodsObject[] = {
     { MID_getAll, m_retMap },
     { MID_entrySet, m_retSet },
     { MID_iterator, m_retIterator },
-    { MID_putInt, m_retPrefsEditor },
-    { MID_putString, m_retPrefsEditor },
-    { MID_putFloat, m_retPrefsEditor },
-    { MID_putBoolean, m_retPrefsEditor },
+    { MID_putInt, m_prefs_putInt },
+    { MID_putString, m_prefs_putString },
+    { MID_putFloat, m_prefs_putFloat },
+    { MID_putBoolean, m_prefs_putBool },
+    { MID_prefs_remove, m_prefs_remove },
+    { MID_prefs_clear, m_prefs_clear },
     { MID_getMainLooper, m_retGenericObj },
     { MID_handler_init, m_retGenericObj },
     { MID_alert_init, m_retAlertBuilder },
@@ -1000,7 +1397,15 @@ MethodsObject methodsObject[] = {
     { MID_uri_decode, m_uri_encode },
     { MID_getInstallerPackageName, m_getInstallerPkg },
     { MID_getSelectedRoute, m_retNullObj },
-    { MID_getDeviceIds, m_retEmptyIntArray },
+    { MID_getDeviceIds, m_getDeviceIds },
+    { MID_getInputDeviceIds, m_getDeviceIds },
+    { MID_getDevice, m_getInputDevice },
+    { MID_getInputDevice, m_getInputDevice },
+    { MID_getMotionRanges, m_getMotionRanges },
+    { MID_getMotionRange, m_getMotionRange },
+    { MID_list_get, m_list_get },
+    { MID_iter_next, m_iter_next },
+    { MID_ke_getCharacters, m_retNullObj },
     { MID_handler_thread_init, m_retGenericObj },
     { MID_getLooper, m_retGenericObj },
     { MID_obtainMessage, m_obtainMessage },
@@ -1012,6 +1417,9 @@ MethodsObject methodsObject[] = {
     { MID_refl_newProxyInstance, m_retGenericObj },
     { MID_class_forName, m_class_forName },
     { MID_fmod_init, m_fmod_init },
+    { MID_me_obtain, m_me_obtain },
+    { MID_getDescriptor, m_getDescriptor },
+    { MID_str_init, m_str_init },
 };
 MethodsShort methodsShort[] = { { 0, NULL } };
 MethodsVoid methodsVoid[] = {
@@ -1031,7 +1439,7 @@ MethodsVoid methodsVoid[] = {
     { MID_nopVoid, m_nop_void },
     { MID_close, m_nop_void },
     { MID_runOnUiThread, m_nop_void },
-    { MID_apply, m_nop_void },
+    { MID_apply, m_prefs_apply },
     { MID_alert_show_void, m_nop_void },
     { MID_setThreadPriority, m_nop_void },
     { MID_setOnApplyWindowInsetsListener, m_nop_void },
@@ -1105,6 +1513,15 @@ NameToFieldID nameToFieldId[] = {
     { FID_FEATURE_AUDIO_LOW_LATENCY, "FEATURE_AUDIO_LOW_LATENCY", FIELD_TYPE_OBJECT },
     { FID_PROPERTY_OUTPUT_FRAMES_PER_BUFFER, "PROPERTY_OUTPUT_FRAMES_PER_BUFFER", FIELD_TYPE_OBJECT },
     { FID_PROPERTY_OUTPUT_SAMPLE_RATE, "PROPERTY_OUTPUT_SAMPLE_RATE", FIELD_TYPE_OBJECT },
+    { FID_KEYCODE_VOLUME_DOWN, "KEYCODE_VOLUME_DOWN", FIELD_TYPE_INT },
+    { FID_KEYCODE_VOLUME_UP, "KEYCODE_VOLUME_UP", FIELD_TYPE_INT },
+    { FID_KEYCODE_ZOOM_OUT, "KEYCODE_ZOOM_OUT", FIELD_TYPE_INT },
+    { FID_KEYCODE_ZOOM_IN, "KEYCODE_ZOOM_IN", FIELD_TYPE_INT },
+    { FID_KEYCODE_CAMERA, "KEYCODE_CAMERA", FIELD_TYPE_INT },
+    { FID_KEYCODE_BACK, "KEYCODE_BACK", FIELD_TYPE_INT },
+    { FID_KEYCODE_MENU, "KEYCODE_MENU", FIELD_TYPE_INT },
+    { FID_KEYCODE_HOME, "KEYCODE_HOME", FIELD_TYPE_INT },
+    { FID_KEYCODE_DPAD_CENTER, "KEYCODE_DPAD_CENTER", FIELD_TYPE_INT },
 };
 
 FieldsBoolean fieldsBoolean[] = { { 0, JNI_FALSE } };
@@ -1136,6 +1553,15 @@ FieldsInt fieldsInt[] = {
     { FID_SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 8 },
     { FID_SCREEN_ORIENTATION_FULL_SENSOR, 10 },
     { FID_what, 0 },
+    { FID_KEYCODE_VOLUME_DOWN, 25 },
+    { FID_KEYCODE_VOLUME_UP, 24 },
+    { FID_KEYCODE_ZOOM_OUT, 169 },
+    { FID_KEYCODE_ZOOM_IN, 168 },
+    { FID_KEYCODE_CAMERA, 27 },
+    { FID_KEYCODE_BACK, 4 },
+    { FID_KEYCODE_MENU, 82 },
+    { FID_KEYCODE_HOME, 3 },
+    { FID_KEYCODE_DPAD_CENTER, 23 },
 };
 FieldsLong fieldsLong[]   = { { 0, 0 } };
 FieldsShort fieldsShort[] = { { 0, 0 } };
@@ -1199,6 +1625,9 @@ static jfieldID (*orig_GetFieldID)(JNIEnv *, jclass, const char *, const char *)
 static jfieldID (*orig_GetStaticFieldID)(JNIEnv *, jclass, const char *, const char *) = NULL;
 static jobject (*orig_CallStaticObjectMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *) = NULL;
 static jobject (*orig_CallObjectMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
+static jint (*orig_CallIntMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
+static jfloat (__attribute__((pcs("aapcs"))) *orig_CallFloatMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
+static jboolean (*orig_CallBooleanMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *) = NULL;
 static jint (*orig_GetIntField)(JNIEnv *, jobject, jfieldID) = NULL;
 
 static jmethodID my_FromReflectedMethod(JNIEnv *env, jobject method) {
@@ -1232,6 +1661,12 @@ static jobject my_CallStaticObjectMethodA(JNIEnv *env, jclass clazz, jmethodID m
     if ((intptr_t)mid == MID_class_forName && args) {
         return class_for_name_impl((jstring)args[0].l);
     }
+    if ((intptr_t)mid == MID_getDevice && args) {
+        return (args[0].i == 1) ? input_vita_get_device_obj() : NULL;
+    }
+    if ((intptr_t)mid == MID_me_obtain && args) {
+        return input_vita_me_obtain(args[0].l);
+    }
     return orig_CallStaticObjectMethodA(env, clazz, mid, args);
 }
 
@@ -1246,7 +1681,104 @@ static jobject my_CallObjectMethodA(JNIEnv *env, jobject obj, jmethodID mid, con
     if ((intptr_t)mid == MID_getProperty && args) {
         return get_property_impl((jstring)args[0].l);
     }
+    if ((intptr_t)mid == MID_getInputDevice && args) {
+        return (args[0].i == 1) ? input_vita_get_device_obj() : NULL;
+    }
+    if ((intptr_t)mid == MID_getMotionRange && args) {
+        for (int i = 0; i < input_vita_range_count(); i++) {
+            jobject mr = input_vita_range_get(i);
+            if (input_vita_range_get_axis(mr) == args[0].i) return mr;
+        }
+        return NULL;
+    }
+    if ((intptr_t)mid == MID_list_get && args) {
+        return (obj == input_vita_get_motion_range_list_obj()) ? input_vita_range_get(args[0].i) : NULL;
+    }
+    if ((intptr_t)mid == MID_putInt && args) {
+        jstring jk = (jstring)args[0].l;
+        if (jk) { const char *k = jni->GetStringUTFChars(&jni, jk, NULL); if (k) { prefs_store_put_int(k, args[1].i); jni->ReleaseStringUTFChars(&jni, jk, (char *)k); } }
+        return (jobject)&g_obj_prefs_editor;
+    }
+    if ((intptr_t)mid == MID_putFloat && args) {
+        jstring jk = (jstring)args[0].l;
+        if (jk) { const char *k = jni->GetStringUTFChars(&jni, jk, NULL); if (k) { prefs_store_put_float(k, args[1].f); jni->ReleaseStringUTFChars(&jni, jk, (char *)k); } }
+        return (jobject)&g_obj_prefs_editor;
+    }
+    if ((intptr_t)mid == MID_putBoolean && args) {
+        jstring jk = (jstring)args[0].l;
+        if (jk) { const char *k = jni->GetStringUTFChars(&jni, jk, NULL); if (k) { prefs_store_put_bool(k, args[1].z != 0); jni->ReleaseStringUTFChars(&jni, jk, (char *)k); } }
+        return (jobject)&g_obj_prefs_editor;
+    }
+    if ((intptr_t)mid == MID_putString && args) {
+        jstring jk = (jstring)args[0].l, jv = (jstring)args[1].l;
+        if (jk) {
+            const char *k = jni->GetStringUTFChars(&jni, jk, NULL);
+            const char *v = jv ? jni->GetStringUTFChars(&jni, jv, NULL) : "";
+            if (k) { prefs_store_put_string(k, v ? v : ""); jni->ReleaseStringUTFChars(&jni, jk, (char *)k); }
+            if (jv && v) jni->ReleaseStringUTFChars(&jni, jv, (char *)v);
+        }
+        return (jobject)&g_obj_prefs_editor;
+    }
+    if ((intptr_t)mid == MID_prefs_remove && args) {
+        jstring jk = (jstring)args[0].l;
+        if (jk) { const char *k = jni->GetStringUTFChars(&jni, jk, NULL); if (k) { prefs_store_remove(k); jni->ReleaseStringUTFChars(&jni, jk, (char *)k); } }
+        return (jobject)&g_obj_prefs_editor;
+    }
     return orig_CallObjectMethodA(env, obj, mid, args);
+}
+
+static jint my_CallIntMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jvalue *args) {
+    if ((intptr_t)mid == MID_me_getPointerId && args) return input_vita_me_get_pointer_id(obj, args[0].i);
+    if ((intptr_t)mid == MID_me_getToolType && args) return input_vita_me_get_tool_type(obj, args[0].i);
+    if ((intptr_t)mid == MID_getInt && args && obj == (jobject)&g_obj_prefs) {
+        jstring jk = (jstring)args[0].l;
+        jint defv = args[1].i;
+        if (!jk) return defv;
+        const char *k = jni->GetStringUTFChars(&jni, jk, NULL);
+        jint r = k ? prefs_store_get_int(k, defv) : defv;
+        if (k) jni->ReleaseStringUTFChars(&jni, jk, (char *)k);
+        return r;
+    }
+    return orig_CallIntMethodA(env, obj, mid, args);
+}
+
+static __attribute__((pcs("aapcs"))) jfloat my_CallFloatMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jvalue *args) {
+    if ((intptr_t)mid == MID_me_getX1 && args) return input_vita_me_get_x(obj, args[0].i);
+    if ((intptr_t)mid == MID_me_getY1 && args) return input_vita_me_get_y(obj, args[0].i);
+    if ((intptr_t)mid == MID_me_getPressure1 && args) return input_vita_me_get_pressure(obj, args[0].i);
+    if ((intptr_t)mid == MID_me_getAxisValue1 && args) return input_vita_me_get_axis_value(obj, args[0].i, 0);
+    if ((intptr_t)mid == MID_me_getAxisValue2 && args) return input_vita_me_get_axis_value(obj, args[0].i, args[1].i);
+    if ((intptr_t)mid == MID_prefs_getFloat && args && obj == (jobject)&g_obj_prefs) {
+        jstring jk = (jstring)args[0].l;
+        jfloat defv = args[1].f;
+        if (!jk) return defv;
+        const char *k = jni->GetStringUTFChars(&jni, jk, NULL);
+        jfloat r = k ? prefs_store_get_float(k, defv) : defv;
+        if (k) jni->ReleaseStringUTFChars(&jni, jk, (char *)k);
+        return r;
+    }
+    return orig_CallFloatMethodA(env, obj, mid, args);
+}
+
+static jboolean my_CallBooleanMethodA(JNIEnv *env, jobject obj, jmethodID mid, const jvalue *args) {
+    if ((intptr_t)mid == MID_contains && args && obj == (jobject)&g_obj_prefs) {
+        jstring jk = (jstring)args[0].l;
+        if (!jk) return JNI_FALSE;
+        const char *k = jni->GetStringUTFChars(&jni, jk, NULL);
+        jboolean r = (k && prefs_store_contains(k)) ? JNI_TRUE : JNI_FALSE;
+        if (k) jni->ReleaseStringUTFChars(&jni, jk, (char *)k);
+        return r;
+    }
+    if ((intptr_t)mid == MID_getBoolean && args && obj == (jobject)&g_obj_prefs) {
+        jstring jk = (jstring)args[0].l;
+        jboolean defv = args[1].z;
+        if (!jk) return defv;
+        const char *k = jni->GetStringUTFChars(&jni, jk, NULL);
+        jboolean r = k ? (prefs_store_get_bool(k, defv != 0) ? JNI_TRUE : JNI_FALSE) : defv;
+        if (k) jni->ReleaseStringUTFChars(&jni, jk, (char *)k);
+        return r;
+    }
+    return orig_CallBooleanMethodA(env, obj, mid, args);
 }
 
 static jint my_GetIntField(JNIEnv *env, jobject obj, jfieldID fid) {
@@ -1276,6 +1808,10 @@ static jclass my_GetObjectClass(JNIEnv *env, jobject obj) {
         obj == (jobject)&g_obj_ext_dir   || obj == (jobject)&g_obj_obb_dir) {
         return intern_class("java/io/File");
     }
+    if (input_vita_is_motion_event(obj)) return intern_class("android/view/MotionEvent");
+    if (input_vita_is_key_event(obj))    return intern_class("android/view/KeyEvent");
+    if (obj == input_vita_get_device_obj()) return intern_class("android/view/InputDevice");
+    if (input_vita_is_motion_range(obj)) return intern_class("android/view/InputDevice$MotionRange");
     return intern_class("java/lang/Object");
 }
 
@@ -1300,6 +1836,26 @@ static jboolean my_IsInstanceOf(JNIEnv *env, jobject obj, jclass clazz) {
     }
     if (obj == (jobject)&g_obj_assets && strstr(cname, "AssetManager")) {
         return JNI_TRUE;
+    }
+    if (input_vita_is_motion_event(obj)) {
+        if (strcmp(cname, "android/view/MotionEvent") == 0 || strcmp(cname, "android/view/InputEvent") == 0) {
+            return JNI_TRUE;
+        }
+    }
+    if (input_vita_is_key_event(obj)) {
+        if (strcmp(cname, "android/view/KeyEvent") == 0 || strcmp(cname, "android/view/InputEvent") == 0) {
+            return JNI_TRUE;
+        }
+    }
+    if (input_vita_is_motion_range(obj)) {
+        if (strcmp(cname, "android/view/InputDevice$MotionRange") == 0) {
+            return JNI_TRUE;
+        }
+    }
+    if (obj == input_vita_get_device_obj()) {
+        if (strcmp(cname, "android/view/InputDevice") == 0) {
+            return JNI_TRUE;
+        }
     }
     LOGI("[JNI] IsInstanceOf(obj=%p, class=\"%s\") -> FALSE", obj, cname);
     return JNI_FALSE;
@@ -1342,6 +1898,20 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
         if (sig && strstr(sig, ")I")) return (jmethodID)(intptr_t)MID_retZeroInt;
         if (sig && strstr(sig, ")Z")) return (jmethodID)(intptr_t)MID_retFalse;
         return (jmethodID)(intptr_t)MID_retNullObj;
+    }
+    if (cname && strcmp(cname, "java/lang/String") == 0 && name && strcmp(name, "<init>") == 0) {
+        return (jmethodID)(intptr_t)MID_str_init;
+    }
+    if (name && strcmp(name, "recycle") == 0) {
+        return (jmethodID)(intptr_t)MID_nopVoid;
+    }
+    if (name && sig) {
+        if (strcmp(name, "getX") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getX1 : MID_me_getX0);
+        if (strcmp(name, "getY") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getY1 : MID_me_getY0);
+        if (strcmp(name, "getPressure") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(I)F") == 0 ? MID_me_getPressure1 : MID_me_getPressure0);
+        if (strcmp(name, "getAxisValue") == 0) return (jmethodID)(intptr_t)(strcmp(sig, "(II)F") == 0 ? MID_me_getAxisValue2 : MID_me_getAxisValue1);
+        if (strcmp(name, "getSize") == 0 && strstr(sig, ")F")) return (jmethodID)(intptr_t)MID_me_getSize;
+        if (strcmp(name, "getOrientation") == 0 && strstr(sig, ")F")) return (jmethodID)(intptr_t)MID_me_getOrientation;
     }
     if (name && strcmp(name, "append") == 0 && sig) {
         if (strncmp(sig, "(I)", 3) == 0) {
@@ -1421,8 +1991,16 @@ void unity_jni_init(void) {
     iface->CallStaticObjectMethodA = my_CallStaticObjectMethodA;
     orig_CallObjectMethodA = iface->CallObjectMethodA;
     iface->CallObjectMethodA = my_CallObjectMethodA;
+    orig_CallIntMethodA = iface->CallIntMethodA;
+    iface->CallIntMethodA = my_CallIntMethodA;
+    orig_CallFloatMethodA = iface->CallFloatMethodA;
+    iface->CallFloatMethodA = my_CallFloatMethodA;
+    orig_CallBooleanMethodA = iface->CallBooleanMethodA;
+    iface->CallBooleanMethodA = my_CallBooleanMethodA;
     orig_GetIntField = iface->GetIntField;
     iface->GetIntField = my_GetIntField;
+
+    prefs_store_load();
 
     orig_GetMethodID = iface->GetMethodID;
     iface->GetMethodID = my_GetMethodID;

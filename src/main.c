@@ -1,6 +1,7 @@
 #include "loader/so_util.h"
 #include "reimpl/dynlib.h"
 #include "reimpl/egl_shim.h"
+#include "reimpl/input_vita.h"
 #include "reimpl/logger.h"
 #include "jni/unity_jni.h"
 
@@ -135,6 +136,8 @@ int main(int argc, char *argv[]) {
     LOGI("Main thread SceUID = 0x%x (libunity=0x%08x, libil2cpp=0x%08x)",
          (unsigned)sceKernelGetThreadId(), (unsigned)g_mod_unity.load_addr, (unsigned)g_mod_il2cpp.load_addr);
 
+    input_vita_init();
+
     int frame = 0;
     while (fn_render) {
         SceCtrlData pad;
@@ -143,6 +146,7 @@ int main(int argc, char *argv[]) {
             LOGI("Exit requested by user (SELECT+START).");
             break;
         }
+        input_vita_poll_and_inject(player);
         jboolean cont = fn_render(&jni, player);
         frame++;
         if (frame == 1 || (frame % 60) == 0) {

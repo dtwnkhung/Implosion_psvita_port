@@ -45,6 +45,8 @@ add_executable(${PROJECT_NAME}
   src/reimpl/egl_shim.c
   src/reimpl/glsl3_to_100.c
   src/reimpl/fmod_vita.c
+  src/reimpl/input_vita.c
+  src/reimpl/prefs_store.c
   src/reimpl/dynlib.c
   src/jni/unity_jni.c
   third_party/falso_jni/FalsoJNI.c
