@@ -7,6 +7,7 @@
 #include "reimpl/logger.h"
 
 #include <FalsoJNI_Impl.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -783,8 +784,11 @@ static jobject m_refl_newProxyInstance(jmethodID id, va_list args) {
 
 // Offline Google Play Games JNI stubs: immediately report SIGN_IN_REQUIRED (4)
 // via ResultCallback.onResult so SocialManager enters offline mode without waiting for timeout.
+static uint64_t g_gpg_fetch_us = 0;
+
 static jobject m_gpg_fetchToken(jmethodID id, va_list args) {
     (void)id; (void)args;
+    g_gpg_fetch_us = sceKernelGetProcessTimeWide();
     static int logged = 0;
     if (!logged++) {
         LOGI("[GPG] HelperFragment.fetchToken() -> offline PendingResult (SIGN_IN_REQUIRED)");
@@ -803,9 +807,13 @@ static void gpg_invoke_result_cb(jobject cb) {
         LOGW("[GPG] nativeProxyInvoke not registered yet!");
         return;
     }
+    uint64_t now = sceKernelGetProcessTimeWide();
+    double dt_ms = (g_gpg_fetch_us > 0 && now >= g_gpg_fetch_us)
+        ? ((double)(now - g_gpg_fetch_us) / 1000.0) : 0.0;
     jint handle = ((const JniProxyObj *)cb)->handle;
     jobjectArray arr = jni->NewObjectArray(&jni, 1, intern_class("java/lang/Object"), (jobject)&g_obj_gpg_result);
-    LOGI("[GPG] setResultCallback -> invoking onResult(SIGN_IN_REQUIRED=4) on proxy handle=%d", (int)handle);
+    LOGI("[GPG] setResultCallback -> invoking onResult(SIGN_IN_REQUIRED=4) on proxy handle=%d (dt=%.2fms)",
+         (int)handle, dt_ms);
     inv(&jni, NULL, handle, make_jstr("onResult"), arr);
 }
 
@@ -1912,6 +1920,7 @@ static jobject my_CallStaticObjectMethodA(JNIEnv *env, jclass clazz, jmethodID m
         return alloc_jni_proxy(args[0].i);
     }
     if ((intptr_t)mid == MID_gpg_fetchToken) {
+        g_gpg_fetch_us = sceKernelGetProcessTimeWide();
         static int logged = 0;
         if (!logged++) {
             LOGI("[GPG] HelperFragment.fetchToken[A]() -> offline PendingResult (SIGN_IN_REQUIRED)");
@@ -2233,6 +2242,10 @@ static jmethodID my_GetMethodID(JNIEnv *env, jclass clazz, const char *name, con
     }
     if (cname && strcmp(cname, "java/lang/String") == 0 && name && strcmp(name, "<init>") == 0) {
         return (jmethodID)(intptr_t)MID_str_init;
+    }
+    if (name && strcmp(name, "getAccount") == 0 && sig && strstr(sig, ")L")) {
+        // GooglePlayGames TokenResult.getAccount() -> NULL in offline SIGN_IN_REQUIRED state (P4)
+        return (jmethodID)(intptr_t)MID_retNullObj;
     }
     if (name && strcmp(name, "recycle") == 0) {
         return (jmethodID)(intptr_t)MID_nopVoid;
