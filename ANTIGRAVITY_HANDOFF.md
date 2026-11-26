@@ -24,3 +24,6 @@ QUY TẮC BẮT BUỘC (vi phạm = Claude review sẽ REOPEN):
 
 TRƯỚC KHI KẾT THÚC LƯỢT (hết ngữ cảnh/quota): commit mọi thứ, ghi mục “Trạng thái tạm dừng” trong PROGRESS.md (mốc, bước tiếp theo cụ thể, commit xanh cuối), in tóm tắt tiếng Việt.
 --- PROMPT KẾT THÚC ---
+
+## Từ 2026-11-27: Antigravity tự điều phối + tự review (Claude chỉ kiểm tra sức khoẻ khi người dùng hỏi)
+Antigravity tự làm, tự review từng commit theo quy tắc ở trên (không bịa logic game; hook ghi PATCHES.md kèm lý do; shim/loader không dựa vào hành vi Vita3K; chỉ ghi app/IMPL00001 và data/implosion trên /Volumes/VITA; không commit OBB/dữ liệu game; FIXED chỉ khi có log/xác nhận máy thật). Việc đang mở: BUGS.md mục M8 (P5 mặc định LOW, P6 VRAM khi sang màn tiếp theo Ch1 — kiểm tra rò rỉ khi đổi cảnh), sau đó các yêu cầu người dùng ghi vào BUGS.md. Khi cần người dùng thử máy thật: cập nhật analysis/hw_test_queue.md và in tóm tắt tiếng Việt cuối lượt.
