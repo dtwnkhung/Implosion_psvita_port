@@ -49,9 +49,20 @@ int32_t ndk_ANativeWindow_getHeight(void *window) {
 }
 int32_t ndk_ANativeWindow_setBuffersGeometry(void *window, int32_t width, int32_t height, int32_t format) {
     if (window) {
-        if (width > 0) ((fake_native_window *)window)->width = width;
-        if (height > 0) ((fake_native_window *)window)->height = height;
-        ((fake_native_window *)window)->format = format;
+        fake_native_window *w = (fake_native_window *)window;
+        if (width == 0 && height == 0) {
+            // Per Android NDK spec (android/native_window.h): (0, 0) restores default window size.
+            // Unity calls this after falling back to software scaling (blit) before computing
+            // SetTouchScale(render_w / ANativeWindow_getWidth, render_h / ANativeWindow_getHeight).
+            w->width  = egl_shim_get_display_width();
+            w->height = egl_shim_get_display_height();
+        } else {
+            if (width > 0)  w->width  = width;
+            if (height > 0) w->height = height;
+        }
+        w->format = format;
+        LOGI("[NDK] ANativeWindow_setBuffersGeometry(%dx%d, fmt=%d) -> active=%dx%d",
+             width, height, format, w->width, w->height);
     }
     return 0;
 }

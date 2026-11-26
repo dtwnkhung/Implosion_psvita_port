@@ -44,26 +44,38 @@ void prefs_store_load(void) {
     if (g_prefs_loaded) return;
     g_prefs_loaded = 1;
     FILE *f = fopen(PREFS_PATH, "rb");
-    if (!f) return;
-    char line[512];
-    int count = 0;
-    while (fgets(line, sizeof(line), f)) {
-        size_t len = strlen(line);
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
-        if (len < 3 || line[1] != '|') continue;
-        char type = line[0];
-        char *eq = strchr(line + 2, '=');
-        if (!eq) continue;
-        *eq = '\0';
-        int idx = alloc_entry(line + 2);
+    if (f) {
+        char line[512];
+        int count = 0;
+        while (fgets(line, sizeof(line), f)) {
+            size_t len = strlen(line);
+            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+            if (len < 3 || line[1] != '|') continue;
+            char type = line[0];
+            char *eq = strchr(line + 2, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            int idx = alloc_entry(line + 2);
+            if (idx >= 0) {
+                g_prefs[idx].type = type;
+                snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "%s", eq + 1);
+                count++;
+            }
+        }
+        fclose(f);
+        LOGI("[SAVE] Loaded %d PlayerPrefs entries from %s", count, PREFS_PATH);
+    }
+    // Default PS Vita quality to Low (0) on fresh install when QUALITY_SETTINGS is not yet saved (P5).
+    // Implosion's QualityManager::Awake hardcodes PlayerPrefs.GetInt("QUALITY_SETTINGS", 1) with no
+    // device/RAM auto-detection; seeding only when absent preserves any user choice toggled in OPTIONS.
+    if (find_entry("QUALITY_SETTINGS") < 0) {
+        int idx = alloc_entry("QUALITY_SETTINGS");
         if (idx >= 0) {
-            g_prefs[idx].type = type;
-            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "%s", eq + 1);
-            count++;
+            g_prefs[idx].type = 'i';
+            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "0");
+            LOGI("[QUALITY] Seeded default QUALITY_SETTINGS=0 (Low) for fresh Vita install");
         }
     }
-    fclose(f);
-    LOGI("[SAVE] Loaded %d PlayerPrefs entries from %s", count, PREFS_PATH);
 }
 
 void prefs_store_save(void) {
@@ -103,7 +115,13 @@ void prefs_store_clear(void) {
 int prefs_store_get_int(const char *key, int def_val) {
     prefs_store_load();
     int idx = find_entry(key);
-    return (idx >= 0) ? atoi(g_prefs[idx].val) : def_val;
+    int res = (idx >= 0) ? atoi(g_prefs[idx].val) : def_val;
+    if (key && strcmp(key, "QUALITY_SETTINGS") == 0) {
+        LOGI("[QUALITY] PlayerPrefs.GetInt(\"QUALITY_SETTINGS\", def=%d) -> %d (%s, %s)",
+             def_val, res, (res == 0) ? "Low" : (res == 1 ? "Medium" : "High"),
+             (idx >= 0) ? "saved" : "default");
+    }
+    return res;
 }
 
 float prefs_store_get_float(const char *key, float def_val) {
@@ -130,6 +148,10 @@ void prefs_store_put_int(const char *key, int val) {
     if (idx >= 0) {
         g_prefs[idx].type = 'i';
         snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "%d", val);
+        if (key && strcmp(key, "QUALITY_SETTINGS") == 0) {
+            LOGI("[QUALITY] PlayerPrefs.SetInt(\"QUALITY_SETTINGS\", %d -> %s)",
+                 val, (val == 0) ? "Low" : (val == 1 ? "Medium" : "High"));
+        }
     }
 }
 

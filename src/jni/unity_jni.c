@@ -1790,16 +1790,20 @@ FieldsChar fieldsChar[]       = { { 0, 0 } };
 FieldsDouble fieldsDouble[]   = { { 0, 0.0 } };
 FieldsFloat fieldsFloat[]     = {
     { FID_density, 1.0f },
-    // Report 250 DPI (matches Implosion QualityManager::ApplyLowResolutionSetting target DPI=250.0)
-    // so Low quality never upscales Vita's 720x408 display to 811x460 software-blit FBO RTs (P6).
-    { FID_xdpi, 250.0f },
-    { FID_ydpi, 250.0f },
+    // Report 285 DPI so Implosion's built-in QualityManager works as designed on Vita (P5/P6):
+    // - Low (0, Vita default on fresh install via prefs_store_load): ApplyLowResolutionSetting
+    //   calls Resolution::MatchDpi(target=250.0) -> scales down ~24% (720x408 -> 628x356,
+    //   960x544 -> 840x476, 640x368 -> 556x320) instead of reverse-upscaling to 811x460 at 220 DPI.
+    // - Medium (1, user-selectable in OPTIONS): ApplyDefaultResolutionSetting -> FindGood keeps
+    //   1:1 native display (720x408 at render_scale=75, zero software blit).
+    { FID_xdpi, 285.0f },
+    { FID_ydpi, 285.0f },
 };
 FieldsInt fieldsInt[] = {
     { FID_SDK_INT, 28 },
     { FID_widthPixels, 960 },
     { FID_heightPixels, 544 },
-    { FID_densityDpi, 250 },
+    { FID_densityDpi, 285 },
     { FID_versionCode, 200463000 },
     { FID_orientation, 2 }, // ORIENTATION_LANDSCAPE
     { FID_GET_META_DATA, 128 },

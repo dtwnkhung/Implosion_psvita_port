@@ -365,6 +365,8 @@ typedef struct {
     uint8_t          *rgba_buf;
     size_t            rgba_cap;
     int               frame_dirty;
+    int               first_frame_signaled;
+    uint64_t          first_frame_us;
     uint32_t          frames_decoded;
     uint32_t          duration_ms;
     uint32_t          pos_ms;
@@ -817,6 +819,7 @@ static void do_load_player(VitaVideoPlayer *vp) {
             for (size_t i = 0; i < npx; i++) p32[i] = 0xFF000000u; // opaque black RGBA
         }
         vp->frame_dirty = 1;
+        vp->first_frame_signaled = 0;
         vp->using_fallback = 1;
         vp->load_done = 1;
         vp->status = VIDEO_STATE_READY;
@@ -832,9 +835,12 @@ static void do_load_player(VitaVideoPlayer *vp) {
 // so Unity's MediaPlayerCtrl.Update() always observes VIDEO_STATE_END even when avp == 0).
 static void check_fallback_cutscene_end(VitaVideoPlayer *vp) {
     if (!vp || vp->is_title_bg || !vp->using_fallback || vp->status != VIDEO_STATE_PLAYING) return;
-    if (vp->frame_dirty) return; // deliver first clean black frame before transitioning to END
+    // Wait until the black frame is uploaded AND MediaPlayerCtrl.Call_UpdateVideoTexture()
+    // has observed IsUpdateFrame()==true (setting IsFrameReady=true) for >=150ms before entering END;
+    // otherwise UIMovieView.<Play>c__Iterator0 can miss PLAYING+IsFrameReady and spin forever.
+    if (vp->frame_dirty || !vp->first_frame_signaled || vp->first_frame_us == 0) return;
     uint64_t now = sceKernelGetProcessTimeWide();
-    if (vp->play_start_us > 0 && now > vp->play_start_us && (now - vp->play_start_us) >= 150000ULL) {
+    if (now > vp->first_frame_us && (now - vp->first_frame_us) >= 150000ULL) {
         LOGI("[VIDEO] Fallback cutscene auto-END (id=%d, file=\"%s\")", vp->id, vp->filename);
         vp->pos_ms = vp->duration_ms;
         vp->status = VIDEO_STATE_END;
@@ -1063,7 +1069,14 @@ jboolean video_vita_is_update_frame(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return JNI_FALSE;
     check_fallback_cutscene_end(vp);
-    return (vp->status == VIDEO_STATE_PLAYING && (avp_valid(vp->avp) || vp->frame_dirty)) ? JNI_TRUE : JNI_FALSE;
+    if (vp->status == VIDEO_STATE_PLAYING && (avp_valid(vp->avp) || vp->frame_dirty || !vp->first_frame_signaled)) {
+        if (!vp->first_frame_signaled) {
+            vp->first_frame_signaled = 1;
+            vp->first_frame_us = sceKernelGetProcessTimeWide();
+        }
+        return JNI_TRUE;
+    }
+    return JNI_FALSE;
 }
 
 void video_vita_update_texture(jobject obj) {
@@ -1108,6 +1121,8 @@ void video_vita_play(jobject obj, jint ms) {
     vp->play_start_us = sceKernelGetProcessTimeWide();
     vp->status = VIDEO_STATE_PLAYING;
     vp->frame_dirty = 1;
+    vp->first_frame_signaled = 0;
+    vp->first_frame_us = 0;
 }
 
 void video_vita_pause(jobject obj) {

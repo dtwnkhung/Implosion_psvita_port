@@ -82,16 +82,17 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
    ```
 
 4. **Save Data, Cache & Optional Performance Config (`config.ini`)**:
-   - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini`
+   - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini` (on a fresh install with no saved `QUALITY_SETTINGS` key, the shim seeds `i|QUALITY_SETTINGS=0` so **OPTIONS → Quality** defaults to **Low** (`628×356` via Implosion's `MatchDpi` at `285 DPI`); switching to **Medium** (`1`, `720×408` native Vita hardware scaling) in OPTIONS is persisted and never overwritten)
    - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/` (auto-populated on first launch; subsequent launches achieve ~100% cache hit rate with ~200× faster shader loading; a boot/shader progress overlay is shown while loading/compiling)
    - Boot/runtime log: `ux0:data/implosion/boot.log` (includes 2-second `[PERF]` FPS/frame-time/RAM/VRAM telemetry)
    - Optional runtime tuning file `ux0:data/implosion/config.ini` (all keys optional):
      ```ini
-     show_fps=0       # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
-     render_scale=75  # 100 = 960x544 native, 75 = 720x408 Vita HW scaler (default, -44% pixels), 67 = 640x368
-     fps_cap=0        # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
-     max_tex_dim=512  # 256..1024 max texture dimension (set 256 to reduce SGX543 bandwidth/VRAM)
-     video_enabled=1  # 0 to force static menu fallback instead of SceAvPlayer
+     show_fps=0         # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
+     render_scale=75    # 100 = 960x544 native, 75 = 720x408 Vita HW scaler (default, -44% pixels), 67 = 640x368
+     fps_cap=0          # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
+     max_tex_dim=512    # 256..1024 max 2D UI/HUD texture dimension
+     max_3d_tex_dim=256 # 128..512 max mipmapped 3D scene texture dimension (default 256 cuts VRAM ~50%)
+     video_enabled=1    # 0 to force static menu fallback instead of SceAvPlayer
      ```
 
 ---
