@@ -105,3 +105,9 @@
     - `src/reimpl/egl_shim.c`: kích hoạt tự động theo 2 tín hiệu không xâm lấn: (A) `maybe_draw_blocking_load_overlay` trong `glTexImage2D`/`glTexSubImage2D`/`glCompressedTexImage2D` khi một khung nạp texture chặn `>= 550 ms` trên render thread (làm mới mỗi `280 ms`), và (B) trong `egl_shim_SwapBuffers` khi phát hiện `>= 18` khung trống (`draws <= 1`) hoặc `draws <= 6` kèm luồng đọc OBB tích cực (`>= 256 KB/khung`); tự ẩn ngay khi `draws > 6` hoặc video hoạt động (`[LOAD-UI]`).
   - **Kiểm chứng hồi quy Vita3K** ([m7_l5_v3k_menu.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m7_l5_v3k_menu.png), [m7_l5_v3k_ch1.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m7_l5_v3k_ch1.png), [m7_l5_v3k.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m7_l5_v3k.log)): `[LOAD-UI]` bật/tắt chính xác ở cả 2 lần chuyển cảnh (`swap=10 → ẩn ở swap=181` lúc vào Menu; `swap=909 blocking texture burst → ẩn ở swap=921 drw=246` lúc vào Chapter 1-1), `GL_INVALID_ENUM = 0`, `Unknown compression method = 0`, ảnh Menu và Chapter 1-1 sạch không còn banner đọng lại.
 - **L6 – hw_run_3: C2-12828-1, abort() từ libil2cpp+0x3d34b8 sau ~75 s ở màn hình tĩnh**: **PENDING_HW_TEST** — Boehm GC gọi `mmap(PROT_NONE, MAP_FIXED)` trên một đoạn heap của nó và abort khi địa chỉ trả về khác; `bionic_mmap` bỏ qua MAP_FIXED (cấp vùng mới), `bionic_munmap` còn free() con trỏ giữa vùng. Sửa ở commit 4e4ec4e (Claude): giữ địa chỉ cho MAP_FIXED trong vùng đã cấp (xoá 0), munmap chỉ free cả vùng. Vita3K hồi quy Ch1 OK (`analysis/verify/m7_mmapfix_*`).
+
+## M8 – hw_run_4 (2026-11-26)
+- **P1 – Chưa đo được nút thắt load CAMPAIGN→gameplay trên máy thật**: OPEN
+- **P2 – Load vào màn chơi rất lâu**: OPEN
+- **P3 – Không có icon/animation loading khi vào màn chơi (chỉ nền title)**: OPEN
+- **P4 – Cần xác minh callback GPG offline trên máy thật**: OPEN

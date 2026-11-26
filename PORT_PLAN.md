@@ -96,3 +96,18 @@ Log máy thật: `analysis/hw_run_2/boot.log` (12.9k dòng, 153 dòng [PERF]). P
 **L5 – UI loading:** màn đen sau logo Rayark và khi vào màn chơi. Hiện overlay “Đang tải…” + vòng xoay/thanh tiến trình bằng vita_overlay (như overlay shader) khi phát hiện đang tải: ví dụ không có draw call game > N khung, hoặc đang đọc OBB/asset nhiều, hoặc nativeRender trả frame trống; tắt khi frame game có nội dung. Không chặn/đổi luồng load của game.
 
 Thứ tự: L1 → L2 → L3 → L5 → L4. Mỗi mục commit riêng, đánh dấu PENDING_HW_TEST, gom bước thử vào `analysis/hw_test_queue.md` (gồm chép OBB mới ~2,9 GB thay OBB cũ trên thẻ — thẻ còn ~4,8 GB trống).
+
+## 9. M8 – Load vào màn chơi nhanh hơn + chỉ báo loading (feedback hw_run_4, 2026-11-26)
+Người dùng: sau khi chọn CAMPAIGN, load vào game rất lâu, màn hình chỉ có hình nền "Implosion never lose hope", không có icon/animation loading.
+Quan sát của Claude:
+- Overlay L5 hiện chỉ bật khi frame trống (≤1 draw ≥18 khung) hoặc OBB đọc ≥256 KB/khung, và tắt ngay khi draws>6 hoặc video đang phát. Màn nền title (video `titlescreen` / ảnh nền ~6–8 draw) nên overlay bị tắt suốt lúc load. Khi Unity load đồng bộ trên main thread thì không có swap → overlay không thể vẽ.
+- Vita3K: chạm CAMPAIGN → vào Ch1 mất ~14 s (swap 896→909, khung bị chặn); trên máy thật chậm hơn nhiều (I/O thẻ nhớ + CPU 444 MHz).
+- Mỗi texture lớn bị giảm 1/2 bằng CPU khi upload (`[MEM-TEX] TexStorage2D downscaled`, ~60 texture, ~200 MB) — tốn CPU lúc load; nhiều texture có đủ mip (lvls=11).
+- hw_run_3 log dừng ở `SocialManager: Timer = 0.017` không thấy `Login Callback` (Vita3K có callback sau ~10 s) — cần kiểm tra trên máy thật callback offline GPG có tới không và có làm game chờ không.
+
+Việc:
+- **P1 – Đo trước:** thêm `[LOADPROF]` mỗi 1 s khi đang load (từ lúc mất frame game đến khi gameplay có draw ổn định): bytes + số lần + ms của sceIoRead trên OBB (kích thước đọc trung bình), số/ms texture upload (riêng phần downscale CPU), shader compile, thời gian main thread bị chặn giữa 2 swap. Lấy log máy thật `hw_run_4` (người dùng cắm USB) và xác định nút thắt bằng số.
+- **P2 – Tăng tốc (theo số đo):** OBB read-ahead/cache khối lớn căn 64–256 KB thay vì nhiều đọc nhỏ; texture có mip → bỏ mip 0 dùng sẵn mip 1 (không resample); texture không mip → downscale nhanh (box 2×2 NEON) hoặc bỏ downscale nếu bộ nhớ cho phép; không đọc lại dữ liệu trùng. Đo lại thời gian CAMPAIGN→gameplay trên máy thật, mục tiêu giảm ≥50%.
+- **P3 – Chỉ báo loading thật sự:** overlay (icon Implosion + vòng xoay/thanh tiến trình + chữ "LOADING…") phải hiện suốt quá trình chuyển cảnh kể cả khi nền title vẫn được vẽ: kích hoạt theo hoạt động load (OBB đọc/texture upload/main thread bị chặn) thay vì chỉ theo số draw; khi main thread bị chặn lâu (>150 ms kể từ lần present cuối) và đang ở GL thread trong hook upload/đọc, vẽ overlay + present một frame (lưu/khôi phục state GL như overlay shader). Không chặn/đổi logic load của game. Ẩn khi gameplay có frame ổn định.
+- **P4 – GPG offline callback trên máy thật:** xác minh `Login Callback/Login Failed` tới trên máy thật; nếu không thì sửa shim (không đổi logic game).
+Mỗi mục commit riêng, PENDING_HW_TEST, gom bước thử vào hw_test_queue.md. Chỉ ghi vào app/IMPL00001 và data/implosion trên /Volumes/VITA.
