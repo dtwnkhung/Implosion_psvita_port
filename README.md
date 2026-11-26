@@ -121,7 +121,14 @@ Test builds compiled with `-DIMPL_TEST_HARNESS=ON` (isolated in `build_vita_test
 - **Offline-Only Mode**: Google Play Games (`HelperFragment.fetchToken` / `PendingResult.setResultCallback`), Firebase, and In-App Purchase (`com.coresdk.iapnative`) are stubbed offline (`CommonStatusCodes.SIGN_IN_REQUIRED = 4`), so cloud saves, leaderboards, and IAP are disabled.
 - **Video Playback (`EasyMovieTexture` → `SceAvPlayer`)**: Menu background (`titlescreen.mp4`) and cutscenes decode via PS Vita hardware `SceAvPlayer` directly from the uncompressed (STORED) entries inside the OBB, or from optional Vita-optimized `512×288` H.264 Baseline L3.0 MP4s generated into `ux0:data/implosion/movie_vita/` using `python3 tools/transcode_movies.py --obb <obb> --out-dir <movie_vita> [--all]`. A static fallback frame (`titlescreen_bg.vbg`) prevents a black menu if `SceAvPlayer` is unavailable.
 - **Real-Time Shadows**: GLSL ES 3.00 `sampler2DShadow` lookups are translated to `1.0` (unshadowed) and depth-only shadow-map FBOs receive a shared 64×64 dummy color attachment to satisfy `vitaGL`'s color-attachment requirement.
-- **Corrupted Upstream `.xapk` OBB Warning**: Some unofficial `.xapk` mirrors of v1.5.6 ship a `main.200463000.com.rayark.implosion.obb` containing 61 corrupted ZIP local headers (e.g., `e4e6e1df...`, `1da5eab4...`, `3edf7661...`). Our Bionic allocator (`bionic_malloc`/`bionic_memalign`) zero-initializes allocations so Unity skips any damaged archive entry gracefully without OOM or heap-garbage crashes; an intact official Google Play OBB has 0 such warnings.
+- **Corrupted / Re-compressed Upstream `.xapk` OBB Warning**: Some unofficial `.xapk` mirrors of v1.5.6 ship a `main.200463000.com.rayark.implosion.obb` whose entries were re-compressed with **Deflate** (7,851/8,034 entries, causing very slow CPU decompression on PS Vita) and contain corrupted entries (66 unrecoverable Deflate entries + 3 MP4s with CRC mismatch). Run the included repacker to convert the OBB to a **100% STORED, 4 KB-aligned** ZIP32 archive (`~2.88 GiB`) before copying to `ux0:data/implosion/`:
+  ```bash
+  python3 tools/repack_obb.py \
+    --src path/to/main.200463000.com.rayark.implosion.obb \
+    --dst out_vita_obb/main.200463000.com.rayark.implosion.obb \
+    --align 4096 --report out_vita_obb/repack_report.txt
+  ```
+  `tools/repack_obb.py` omits unrecoverable corrupted entries transparently (never fabricates data); corrupted entries can **only** be restored by starting from a clean, intact official Google Play OBB.
 
 ---
 

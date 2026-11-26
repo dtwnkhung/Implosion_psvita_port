@@ -24,11 +24,18 @@ if [ ! -f "$DATA_DIR/libil2cpp.so" ] || [ ! -f "$DATA_DIR/global-metadata.dat" ]
   python3 tools/unpack_appguard.py --apk-dir "$EXTRACTED/apk" --out-dir "$DATA_DIR"
 fi
 
-# 3. Symlink APK & OBB (avoids duplicating 2 GB)
+# 3. Symlink APK & OBB (prefer repacked STORED Vita OBB if generated via tools/repack_obb.py)
 ABS_EXTRACTED="$(cd "$EXTRACTED" && pwd)"
 ln -sf "$ABS_EXTRACTED/com.rayark.implosion.apk" "$DATA_DIR/com.rayark.implosion.apk"
-ln -sf "$ABS_EXTRACTED/Android/obb/com.rayark.implosion/main.200463000.com.rayark.implosion.obb" \
-       "$DATA_DIR/main.200463000.com.rayark.implosion.obb"
+VITA_OBB="../Implosion_never_lost_hope/vita_obb/main.200463000.com.rayark.implosion.obb"
+if [ -f "$VITA_OBB" ]; then
+  ABS_VITA_OBB="$(cd "$(dirname "$VITA_OBB")" && pwd)/$(basename "$VITA_OBB")"
+  ln -sf "$ABS_VITA_OBB" "$DATA_DIR/main.200463000.com.rayark.implosion.obb"
+  echo "[OK] Linked repacked STORED OBB -> $ABS_VITA_OBB"
+else
+  ln -sf "$ABS_EXTRACTED/Android/obb/com.rayark.implosion/main.200463000.com.rayark.implosion.obb" \
+         "$DATA_DIR/main.200463000.com.rayark.implosion.obb"
+fi
 
 # Also copy APK assets/bin/Data/ for direct filesystem fallback
 mkdir -p "$DATA_DIR/assets"

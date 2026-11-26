@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
 
@@ -212,14 +213,85 @@ FILE *bionic_fopen(const char *path, const char *mode) {
 }
 
 #define MAX_TRACKED_FDS 512
+#define SCE_FD_BASE     256
 
 typedef struct {
-    int in_use;
-    int flags;
-    char path[512];
+    int    in_use;
+    int    flags;
+    int    is_sce;
+    SceUID sce_fd;
+    char   path[512];
 } TrackedFd;
 
 static TrackedFd g_fd_table[MAX_TRACKED_FDS];
+static SceKernelLwMutexWork g_fd_mtx;
+static int g_fd_mtx_init = 0;
+
+static void ensure_fd_mtx(void) {
+    if (!g_fd_mtx_init) {
+        sceKernelCreateLwMutex(&g_fd_mtx, "bionic_fd_mtx", 0, 0, NULL);
+        g_fd_mtx_init = 1;
+    }
+}
+
+static int oflags_bionic_to_sce(int flags) {
+    int out = 0;
+    if (flags & BIONIC_O_RDWR) out |= SCE_O_RDWR;
+    else if (flags & BIONIC_O_WRONLY) out |= SCE_O_WRONLY;
+    else out |= SCE_O_RDONLY;
+    if (flags & BIONIC_O_CREAT) out |= SCE_O_CREAT;
+    if (flags & BIONIC_O_TRUNC) out |= SCE_O_TRUNC;
+    if (flags & BIONIC_O_APPEND) out |= SCE_O_APPEND;
+    return out;
+}
+
+static int whence_to_sce(int whence) {
+    if (whence == SEEK_CUR) return SCE_SEEK_CUR;
+    if (whence == SEEK_END) return SCE_SEEK_END;
+    return SCE_SEEK_SET;
+}
+
+static void sce_stat_to_bionic(const SceIoStat *src, stat_bionic *dst) {
+    memset(dst, 0, sizeof(*dst));
+    dst->st_mode = SCE_S_ISDIR(src->st_mode) ? (S_IFDIR | 0755u) : (S_IFREG | 0644u);
+    dst->st_nlink = 1;
+    dst->st_size = (int64_t)src->st_size;
+    dst->st_blksize = 4096;
+    dst->st_blocks = (uint64_t)((src->st_size + 511LL) / 512LL);
+}
+
+static int is_sce_fd(int fd) {
+    return (fd >= SCE_FD_BASE && fd < MAX_TRACKED_FDS && g_fd_table[fd].in_use && g_fd_table[fd].is_sce);
+}
+
+static int alloc_sce_fd_slot(SceUID sfd, int sce_flags, const char *mapped) {
+    ensure_fd_mtx();
+    sceKernelLockLwMutex(&g_fd_mtx, 1, NULL);
+    int slot = -1;
+    for (int i = SCE_FD_BASE; i < MAX_TRACKED_FDS; i++) {
+        if (!g_fd_table[i].in_use) {
+            g_fd_table[i].in_use = 1;
+            g_fd_table[i].is_sce = 1;
+            g_fd_table[i].sce_fd = sfd;
+            g_fd_table[i].flags = sce_flags & ~(SCE_O_CREAT | SCE_O_TRUNC);
+            snprintf(g_fd_table[i].path, sizeof(g_fd_table[i].path), "%s", mapped);
+            slot = i;
+            break;
+        }
+    }
+    sceKernelUnlockLwMutex(&g_fd_mtx, 1);
+    return slot;
+}
+
+static int is_archive_subpath(const char *p) {
+    return p && (strstr(p, ".obb/") != NULL || strstr(p, ".apk/") != NULL);
+}
+
+static int ends_with_obb(const char *p) {
+    if (!p) return 0;
+    size_t n = strlen(p);
+    return (n >= 4 && strcmp(p + n - 4, ".obb") == 0);
+}
 
 int bionic_open(const char *path, int flags, ...) {
     mode_t mode = 0666;
@@ -237,15 +309,40 @@ int bionic_open(const char *path, int flags, ...) {
     } else {
         bionic_io_remap_path(path, mapped, sizeof(mapped));
     }
+
+    // Fast-fail Unity's speculative probes like "...main.obb/assets/..." without hitting Vita SD card VFS
+    if (is_archive_subpath(mapped)) {
+        errno = ENOENT;
+        return -1;
+    }
+
+    // Use native 64-bit sceIoOpen for .obb files (supports >2 GiB repacked STORED OBBs
+    // without VitaSDK newlib's 32-bit off_t truncation).
+    if (ends_with_obb(mapped)) {
+        int sflags = oflags_bionic_to_sce(flags);
+        SceUID sfd = sceIoOpen(mapped, sflags, 0777);
+        if (sfd < 0) {
+            errno = ENOENT;
+            return -1;
+        }
+        int vfd = alloc_sce_fd_slot(sfd, sflags, mapped);
+        if (vfd < 0) {
+            sceIoClose(sfd);
+            errno = EMFILE;
+            return -1;
+        }
+        LOGI("[OBB-IO] open(%s -> %s, 0x%x) -> vfd=%d (sce=%d)", path ? path : "", mapped, flags, vfd, (int)sfd);
+        return vfd;
+    }
+
     int nflags = oflags_bionic_to_newlib(flags);
     int fd = open(mapped, nflags, mode);
-    if (fd >= 0 && fd < MAX_TRACKED_FDS) {
+    if (fd >= 0 && fd < SCE_FD_BASE) {
         g_fd_table[fd].in_use = 1;
+        g_fd_table[fd].is_sce = 0;
+        g_fd_table[fd].sce_fd = -1;
         g_fd_table[fd].flags = nflags & ~(O_CREAT | O_TRUNC | O_EXCL);
         snprintf(g_fd_table[fd].path, sizeof(g_fd_table[fd].path), "%s", mapped);
-        if (strstr(mapped, ".obb") != NULL) {
-            LOGI("[OBB-IO] open(%s -> %s, 0x%x) -> fd=%d", path ? path : "", mapped, flags, fd);
-        }
     }
     if (fd < 0 && path && strstr(path, "/proc/") == NULL && strstr(path, "/sys/") == NULL) {
         LOGW("open(%s -> %s, 0x%x) failed (errno=%d)", path, mapped, flags, errno);
@@ -258,10 +355,20 @@ static int is_obb_fd(int fd) {
 }
 
 int bionic_close(int fd) {
-    if (is_obb_fd(fd)) {
-        LOGI("[OBB-IO] close(fd=%d)", fd);
+    if (is_sce_fd(fd)) {
+        SceUID sfd = g_fd_table[fd].sce_fd;
+        if (is_obb_fd(fd)) {
+            LOGI("[OBB-IO] close(vfd=%d)", fd);
+        }
+        ensure_fd_mtx();
+        sceKernelLockLwMutex(&g_fd_mtx, 1, NULL);
+        g_fd_table[fd].in_use = 0;
+        g_fd_table[fd].is_sce = 0;
+        g_fd_table[fd].sce_fd = -1;
+        sceKernelUnlockLwMutex(&g_fd_mtx, 1);
+        return (sceIoClose(sfd) < 0) ? -1 : 0;
     }
-    if (fd >= 0 && fd < MAX_TRACKED_FDS) {
+    if (fd >= 0 && fd < SCE_FD_BASE) {
         g_fd_table[fd].in_use = 0;
     }
     return close(fd);
@@ -272,11 +379,20 @@ int bionic_dup(int fd) {
         errno = EBADF;
         return -1;
     }
+    if (g_fd_table[fd].is_sce) {
+        SceUID nfd = sceIoOpen(g_fd_table[fd].path, g_fd_table[fd].flags, 0777);
+        if (nfd < 0) { errno = ENOENT; return -1; }
+        SceOff pos = sceIoLseek(g_fd_table[fd].sce_fd, 0, SCE_SEEK_CUR);
+        if (pos >= 0) sceIoLseek(nfd, pos, SCE_SEEK_SET);
+        int vfd = alloc_sce_fd_slot(nfd, g_fd_table[fd].flags, g_fd_table[fd].path);
+        if (vfd < 0) { sceIoClose(nfd); errno = EMFILE; return -1; }
+        return vfd;
+    }
     int nfd = open(g_fd_table[fd].path, g_fd_table[fd].flags, 0666);
     if (nfd < 0) return -1;
     off_t pos = lseek(fd, 0, SEEK_CUR);
     if (pos >= 0) lseek(nfd, pos, SEEK_SET);
-    if (nfd < MAX_TRACKED_FDS) {
+    if (nfd < SCE_FD_BASE) {
         g_fd_table[nfd] = g_fd_table[fd];
     }
     return nfd;
@@ -286,10 +402,39 @@ int bionic_dup2(int oldfd, int newfd) {
     (void)newfd;
     return bionic_dup(oldfd);
 }
-ssize_t bionic_read(int fd, void *buf, size_t count) { return read(fd, buf, count); }
-ssize_t bionic_write(int fd, const void *buf, size_t count) { return write(fd, buf, count); }
-off_t bionic_lseek(int fd, off_t offset, int whence) { return lseek(fd, offset, whence); }
-int64_t bionic_lseek64(int fd, int64_t offset, int whence) { return (int64_t)lseek(fd, (off_t)offset, whence); }
+ssize_t bionic_read(int fd, void *buf, size_t count) {
+    if (is_sce_fd(fd)) {
+        int r = sceIoRead(g_fd_table[fd].sce_fd, buf, (SceSize)count);
+        if (r < 0) { errno = EIO; return -1; }
+        return (ssize_t)r;
+    }
+    return read(fd, buf, count);
+}
+ssize_t bionic_write(int fd, const void *buf, size_t count) {
+    if (is_sce_fd(fd)) {
+        int r = sceIoWrite(g_fd_table[fd].sce_fd, buf, (SceSize)count);
+        if (r < 0) { errno = EIO; return -1; }
+        return (ssize_t)r;
+    }
+    return write(fd, buf, count);
+}
+off_t bionic_lseek(int fd, off_t offset, int whence) {
+    if (is_sce_fd(fd)) {
+        SceOff off = (whence == SEEK_SET) ? (SceOff)(uint32_t)offset : (SceOff)offset;
+        SceOff r = sceIoLseek(g_fd_table[fd].sce_fd, off, whence_to_sce(whence));
+        if (r < 0) { errno = EINVAL; return (off_t)-1; }
+        return (off_t)r;
+    }
+    return lseek(fd, offset, whence);
+}
+int64_t bionic_lseek64(int fd, int64_t offset, int whence) {
+    if (is_sce_fd(fd)) {
+        SceOff r = sceIoLseek(g_fd_table[fd].sce_fd, (SceOff)offset, whence_to_sce(whence));
+        if (r < 0) { errno = EINVAL; return -1LL; }
+        return (int64_t)r;
+    }
+    return (int64_t)lseek(fd, (off_t)offset, whence);
+}
 
 int bionic_stat(const char *path, stat_bionic *buf) {
     if (!path || !buf) { errno = EINVAL; return -1; }
@@ -304,10 +449,17 @@ int bionic_stat(const char *path, stat_bionic *buf) {
     } else {
         bionic_io_remap_path(path, mapped, sizeof(mapped));
     }
-    struct stat st;
-    int rc = stat(mapped, &st);
-    if (rc == 0) stat_newlib_to_bionic(&st, buf);
-    return rc;
+    if (is_archive_subpath(mapped)) {
+        errno = ENOENT;
+        return -1;
+    }
+    SceIoStat sst;
+    if (sceIoGetstat(mapped, &sst) == 0) {
+        sce_stat_to_bionic(&sst, buf);
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
 }
 
 int bionic_lstat(const char *path, stat_bionic *buf) {
@@ -316,12 +468,23 @@ int bionic_lstat(const char *path, stat_bionic *buf) {
 
 int bionic_fstat(int fd, stat_bionic *buf) {
     if (!buf) { errno = EINVAL; return -1; }
+    if (is_sce_fd(fd)) {
+        SceIoStat sst;
+        int rc = (sceIoGetstatByFd(g_fd_table[fd].sce_fd, &sst) == 0) ? 0 : -1;
+        if (rc == 0) {
+            sce_stat_to_bionic(&sst, buf);
+        } else if (sceIoGetstat(g_fd_table[fd].path, &sst) == 0) {
+            sce_stat_to_bionic(&sst, buf);
+            rc = 0;
+        }
+        if (is_obb_fd(fd)) {
+            LOGI("[OBB-IO] fstat(vfd=%d) -> rc=%d st_size=%lld", fd, rc, rc == 0 ? (long long)buf->st_size : -1LL);
+        }
+        return rc;
+    }
     struct stat st;
     int rc = fstat(fd, &st);
     if (rc == 0) stat_newlib_to_bionic(&st, buf);
-    if (is_obb_fd(fd)) {
-        LOGI("[OBB-IO] fstat(fd=%d) -> rc=%d st_size=%lld", fd, rc, rc == 0 ? (long long)buf->st_size : -1LL);
-    }
     return rc;
 }
 
@@ -445,11 +608,11 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
         return MAP_FAILED_PTR;
     }
     if (fd >= 0) {
-        off_t cur = lseek(fd, 0, SEEK_CUR);
-        if (lseek(fd, offset, SEEK_SET) != (off_t)-1) {
+        int64_t cur = bionic_lseek64(fd, 0, SEEK_CUR);
+        if (bionic_lseek64(fd, (int64_t)(uint32_t)offset, SEEK_SET) >= 0) {
             size_t total = 0;
             while (total < length) {
-                ssize_t r = read(fd, (uint8_t *)mem + total, length - total);
+                ssize_t r = bionic_read(fd, (uint8_t *)mem + total, length - total);
                 if (r <= 0) break;
                 total += (size_t)r;
             }
@@ -461,7 +624,7 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
         } else {
             memset(mem, 0, length);
         }
-        if (cur != (off_t)-1) lseek(fd, cur, SEEK_SET);
+        if (cur >= 0) bionic_lseek64(fd, cur, SEEK_SET);
     } else {
         memset(mem, 0, length);
     }
