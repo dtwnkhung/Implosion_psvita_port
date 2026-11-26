@@ -226,6 +226,11 @@ typedef struct {
 static TrackedFd g_fd_table[MAX_TRACKED_FDS];
 static SceKernelLwMutexWork g_fd_mtx;
 static int g_fd_mtx_init = 0;
+static volatile uint64_t g_obb_bytes_read = 0;
+
+uint64_t bionic_io_get_obb_read_bytes(void) {
+    return __atomic_load_n(&g_obb_bytes_read, __ATOMIC_RELAXED);
+}
 
 static void ensure_fd_mtx(void) {
     if (!g_fd_mtx_init) {
@@ -410,6 +415,7 @@ ssize_t bionic_read(int fd, void *buf, size_t count) {
     if (is_sce_fd(fd)) {
         int r = sceIoRead(g_fd_table[fd].sce_fd, buf, (SceSize)count);
         if (r < 0) { errno = EIO; return -1; }
+        if (r > 0) __atomic_add_fetch(&g_obb_bytes_read, (uint64_t)r, __ATOMIC_RELAXED);
         return (ssize_t)r;
     }
     return read(fd, buf, count);

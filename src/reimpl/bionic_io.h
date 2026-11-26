@@ -59,6 +59,7 @@ typedef struct {
 } statfs_bionic;
 
 void bionic_io_remap_path(const char *in, char *out, size_t out_sz);
+uint64_t bionic_io_get_obb_read_bytes(void);
 
 FILE *bionic_fopen(const char *path, const char *mode);
 int bionic_open(const char *path, int flags, ...);

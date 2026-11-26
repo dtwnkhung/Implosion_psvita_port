@@ -48,6 +48,10 @@ void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, con
 void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_t misses,
                                      uint32_t last_ms, const VitaOverlaySavedState *saved);
 
+// Sleek bottom-center animated loading indicator during black asset/scene transitions (L5)
+void vita_overlay_draw_loading_banner(uint32_t anim_step, uint32_t tex_cnt, uint32_t obb_mb,
+                                      int do_swap, const VitaOverlaySavedState *saved);
+
 // Compact top-left performance HUD (drawn right before vglSwapBuffers; does NOT swap itself)
 void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
                                 uint32_t draws_per_frame, uint32_t free_lpddr_mb,

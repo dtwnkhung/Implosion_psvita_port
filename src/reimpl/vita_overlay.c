@@ -375,6 +375,49 @@ void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_
     glFinish();
 }
 
+void vita_overlay_draw_loading_banner(uint32_t anim_step, uint32_t tex_cnt, uint32_t obb_mb,
+                                      int do_swap, const VitaOverlaySavedState *saved) {
+    if (!g_ovl_ready) return;
+    g_nverts = 0;
+
+    float px = 220.0f, py = 448.0f, pw = 520.0f, ph = 64.0f;
+    ovl_rect(px - 2, py - 2, pw + 4, ph + 4, 56, 184, 255, 215);
+    ovl_rect(px, py, pw, ph, 8, 16, 30, 236);
+
+    const char *dots = (anim_step % 4u == 0u) ? "" :
+                       (anim_step % 4u == 1u) ? "." :
+                       (anim_step % 4u == 2u) ? ".." : "...";
+    char line1[96];
+    if (tex_cnt > 0 || obb_mb > 0) {
+        snprintf(line1, sizeof(line1), "LOADING%-3s   ASSETS:%uMB  TEX:%u",
+                 dots, (unsigned)obb_mb, (unsigned)tex_cnt);
+    } else {
+        snprintf(line1, sizeof(line1), "LOADING%-3s", dots);
+    }
+    float w1 = ovl_text_width(line1, 1.8f);
+    ovl_text(px + (pw - w1) * 0.5f, py + 12.0f, 1.8f, line1, 224, 242, 255, 255);
+
+    // Animated 10-segment pulsing scanner bar (clearly indicates live progress, never frozen)
+    const int segs = 10;
+    float bx = px + 28.0f, by = py + 38.0f, bw = pw - 56.0f, bh = 12.0f;
+    float gap = 5.0f;
+    float sw = (bw - gap * (segs - 1)) / (float)segs;
+    int head = (int)(anim_step % (uint32_t)segs);
+    for (int i = 0; i < segs; i++) {
+        int dist = (head - i + segs) % segs;
+        uint8_t r = 20, g = 42, b = 70, a = 220;
+        if (dist == 0)      { r = 130; g = 235; b = 255; a = 255; }
+        else if (dist == 1) { r = 70;  g = 190; b = 250; a = 245; }
+        else if (dist == 2) { r = 38;  g = 125; b = 195; a = 235; }
+        ovl_rect(bx + (float)i * (sw + gap), by, sw, bh, r, g, b, a);
+    }
+
+    ovl_flush(saved, 0);
+    if (do_swap) {
+        vglSwapBuffers(GL_FALSE);
+    }
+}
+
 void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
                                 uint32_t draws_per_frame, uint32_t free_lpddr_mb,
                                 uint32_t free_cdram_mb, uint32_t heap_used_mb,

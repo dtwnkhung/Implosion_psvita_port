@@ -22,6 +22,7 @@ typedef enum {
 // BlueDoveMediaRender native plugin entry points
 void  video_vita_init_ndk(void);
 void *video_vita_get_render_event_func(void);
+int   video_vita_is_playing(void);
 
 // EasyMovieTexture JNI instance lifecycle & queries
 jobject  video_vita_create_obj(void);

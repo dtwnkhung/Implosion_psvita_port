@@ -928,6 +928,16 @@ void *video_vita_get_render_event_func(void) {
     return (void *)&video_render_event_cb;
 }
 
+int video_vita_is_playing(void) {
+    for (int i = 0; i < MAX_VIDEO_PLAYERS; i++) {
+        if (g_players[i].in_use && g_players[i].status == VIDEO_STATE_PLAYING &&
+            (g_players[i].frames_decoded > 0 || g_players[i].using_fallback)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // EasyMovieTexture JNI implementation
 // ---------------------------------------------------------------------------
