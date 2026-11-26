@@ -634,8 +634,11 @@ static void loadprof_tick(uint64_t now, const char *src, uint32_t drw_hint) {
     sceKernelUnlockLwMutex(&g_lp_mtx, 1);
 }
 
+static void maybe_draw_blocking_load_overlay(int count_tex);
+
 static void on_obb_io_activity(uint64_t now_us) {
     loadprof_tick(now_us, "obb", 0);
+    maybe_draw_blocking_load_overlay(0);
 }
 
 static void gl_shim_LinkProgram(GLuint program) {
@@ -1108,37 +1111,43 @@ static uint64_t g_tex_bytes_saved = 0;
 static uint32_t g_comp_tex_cnt = 0;
 static uint64_t g_comp_tex_bytes = 0;
 
-// L5 loading overlay state (detects blocking scene/texture loads & empty black transitions)
+// L5/P3 loading overlay state (detects blocking OBB/texture loads & scene transitions even over UI/title bg)
 static SceUID   g_gl_thread_id        = -1;
 static uint64_t g_last_load_ovl_us    = 0;
-static uint64_t g_obb_busy_until_us   = 0;
+static uint64_t g_load_activity_until_us = 0;
 static uint64_t g_prev_frame_obb_b    = 0;
 static uint32_t g_prev_frame_draws    = 0;
+static uint32_t g_prev_frame_tex_u    = 0;
 static uint32_t g_load_tex_uploads    = 0;
 static uint32_t g_load_anim_step      = 0;
 static uint32_t g_empty_frames        = 0;
 static int      g_load_ui_active      = 0;
+static int      g_in_load_ovl         = 0;
 
 static void capture_overlay_state(VitaOverlaySavedState *out);
 
-static void maybe_draw_blocking_load_overlay(void) {
-    g_load_tex_uploads++;
+static void maybe_draw_blocking_load_overlay(int count_tex) {
+    if (count_tex) g_load_tex_uploads++;
+    if (g_in_load_ovl) return;
     if (!g_unity_gl_started || g_swap_cnt < 2) return;
     if (g_gl_thread_id < 0 || sceKernelGetThreadId() != g_gl_thread_id) return;
     uint64_t now = sceKernelGetProcessTimeWide();
-    if (g_prev_swap_us == 0 || now <= g_prev_swap_us || (now - g_prev_swap_us) < 550000ULL) return;
-    if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) < 280000ULL) return;
+    if (g_prev_swap_us == 0 || now <= g_prev_swap_us || (now - g_prev_swap_us) < 150000ULL) return;
+    if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) < 150000ULL) return;
+    g_in_load_ovl = 1;
     g_last_load_ovl_us = now;
+    g_load_activity_until_us = now + 550000ULL;
     g_load_anim_step++;
     if (!g_load_ui_active) {
         g_load_ui_active = 1;
-        LOGI("[LOAD-UI] Showing loading overlay (blocking texture burst, swap=%u, tex=%u)",
-             (unsigned)g_swap_cnt, (unsigned)g_load_tex_uploads);
+        LOGI("[LOAD-UI] Showing loading overlay (blocking %s burst, swap=%u, tex=%u)",
+             count_tex ? "texture" : "obb", (unsigned)g_swap_cnt, (unsigned)g_load_tex_uploads);
     }
     uint32_t obb_mb = (uint32_t)(bionic_io_get_obb_read_bytes() / (1024ULL * 1024ULL));
     VitaOverlaySavedState st;
     capture_overlay_state(&st);
     vita_overlay_draw_loading_banner(g_load_anim_step, g_load_tex_uploads, obb_mb, 1, &st);
+    g_in_load_ovl = 0;
 }
 
 static void init_tex_swizzle_if_needed(GLuint tex) {
@@ -1345,7 +1354,7 @@ static uint8_t *downscale_rgba8_shift(const uint8_t *src, GLsizei w, GLsizei h, 
 
 static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void *data) {
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
-    if (level == 0 && data) maybe_draw_blocking_load_overlay();
+    if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
     // Drop sub-mips for textures whose level 0 was downscaled
     if (target == GL_TEXTURE_2D && level > 0 && g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_downscaled[g_bound_tex_2d]) {
         g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 4ULL;
@@ -1515,7 +1524,7 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
 
 static void gl_shim_CompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
-    if (level == 0 && data) maybe_draw_blocking_load_overlay();
+    if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
     g_comp_tex_cnt++;
     g_comp_tex_bytes += (imageSize > 0) ? (uint64_t)imageSize : 0ULL;
     GLenum mfmt = map_compressed_fmt(internalformat);
@@ -1540,7 +1549,7 @@ static void gl_shim_CompressedTexSubImage2D(GLenum target, GLint level, GLint xo
 
 static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
-    if (level == 0 && data) maybe_draw_blocking_load_overlay();
+    if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
     uint8_t shift = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) ? g_tex_downscaled[g_bound_tex_2d] : 0;
     size_t conv_sz = 0;
     if (shift > 0) {
@@ -2414,8 +2423,17 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     uint64_t obb_now_b = bionic_io_get_obb_read_bytes();
     uint64_t obb_delta_b = (obb_now_b >= g_prev_frame_obb_b) ? (obb_now_b - g_prev_frame_obb_b) : 0ULL;
     g_prev_frame_obb_b = obb_now_b;
+    uint32_t tex_now_u = __atomic_load_n(&g_lp_tex_uploads, __ATOMIC_RELAXED);
+    uint32_t tex_delta_u = tex_now_u - g_prev_frame_tex_u;
+    g_prev_frame_tex_u = tex_now_u;
+    uint64_t cur_frame_us = (g_prev_swap_us > 0 && now > g_prev_swap_us) ? (now - g_prev_swap_us) : 0ULL;
     int vid_playing = video_vita_is_playing();
-    if (draws_this_frame > 6 || vid_playing) {
+    int active_load_frame = (obb_delta_b >= 128ULL * 1024ULL) || (tex_delta_u >= 3u) || (cur_frame_us >= 180000ULL);
+    if (active_load_frame && draws_this_frame < 20) {
+        g_load_activity_until_us = now + 550000ULL;
+        g_empty_frames = 0;
+    } else if (draws_this_frame >= 20 ||
+               (draws_this_frame >= 3 && !active_load_frame && now >= g_load_activity_until_us)) {
         if (g_load_ui_active) {
             LOGI("[LOAD-UI] Hiding loading overlay (game active at swap=%u, drw=%u, vid=%d)",
                  (unsigned)idx, (unsigned)draws_this_frame, vid_playing);
@@ -2424,11 +2442,8 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         g_empty_frames = 0;
         g_load_tex_uploads = 0;
     } else {
-        if (draws_this_frame <= 1) g_empty_frames++;
+        if (draws_this_frame <= 1 && !vid_playing) g_empty_frames++;
         else g_empty_frames = 0;
-        if (obb_delta_b >= 256ULL * 1024ULL) {
-            g_obb_busy_until_us = now + 700000ULL;
-        }
     }
 
     if (idx == 1) {
@@ -2526,10 +2541,11 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         }
     }
 
-    // L5: draw animated loading indicator during empty black frames or active OBB asset loading
-    if (idx >= 10 && !vid_playing &&
-        (g_empty_frames >= 18 || (draws_this_frame <= 6 && now < g_obb_busy_until_us))) {
-        if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) >= 160000ULL) {
+    // L5/P3: draw animated Implosion loading banner during empty black frames or active asset loads
+    // (works even when Unity keeps rendering a 4..18 draw UI/title backdrop while loading!)
+    if (idx >= 10 &&
+        ((g_empty_frames >= 12 && !vid_playing) || (draws_this_frame < 20 && now < g_load_activity_until_us))) {
+        if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) >= 140000ULL) {
             g_last_load_ovl_us = now;
             g_load_anim_step++;
         }

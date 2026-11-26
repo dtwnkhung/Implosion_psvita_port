@@ -384,40 +384,100 @@ void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_
     glFinish();
 }
 
+static void ovl_tri(float x0, float y0, float x1, float y1, float x2, float y2,
+                    uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (g_nverts + 3 > OVL_MAX_VERTS) return;
+    OvlVert *v = &g_verts[g_nverts];
+    v[0] = (OvlVert){ px_to_ndc_x(x0), px_to_ndc_y(y0), 0.0f, 1.0f, r, g, b, a };
+    v[1] = (OvlVert){ px_to_ndc_x(x1), px_to_ndc_y(y1), 0.0f, 1.0f, r, g, b, a };
+    v[2] = (OvlVert){ px_to_ndc_x(x2), px_to_ndc_y(y2), 0.0f, 1.0f, r, g, b, a };
+    g_nverts += 3;
+}
+
+static void ovl_diamond(float cx, float cy, float rx, float ry,
+                        uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    ovl_tri(cx, cy - ry, cx + rx, cy, cx, cy + ry, r, g, b, a);
+    ovl_tri(cx, cy - ry, cx, cy + ry, cx - rx, cy, r, g, b, a);
+}
+
 void vita_overlay_draw_loading_banner(uint32_t anim_step, uint32_t tex_cnt, uint32_t obb_mb,
                                       int do_swap, const VitaOverlaySavedState *saved) {
     if (!g_ovl_ready) return;
     g_nverts = 0;
 
-    float px = 220.0f, py = 448.0f, pw = 520.0f, ph = 64.0f;
-    ovl_rect(px - 2, py - 2, pw + 4, ph + 4, 56, 184, 255, 215);
-    ovl_rect(px, py, pw, ph, 8, 16, 30, 236);
+    // P3 sci-fi loading pill: left Implosion Warmech emblem, center status+bar, right rotating spinner
+    float px = 210.0f, py = 440.0f, pw = 540.0f, ph = 72.0f;
+    ovl_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 56, 188, 255, 225);
+    ovl_rect_grad_v(px, py, pw, ph, 10, 20, 38, 246, 5, 11, 22, 248);
+
+    // Subtle metallic corner ticks
+    ovl_rect(px, py, 14.0f, 2.0f, 150, 240, 255, 255);
+    ovl_rect(px + pw - 14.0f, py, 14.0f, 2.0f, 150, 240, 255, 255);
+    ovl_rect(px, py + ph - 2.0f, 14.0f, 2.0f, 150, 240, 255, 255);
+    ovl_rect(px + pw - 14.0f, py + ph - 2.0f, 14.0f, 2.0f, 150, 240, 255, 255);
+
+    // Left: Implosion Warmech hex/diamond core emblem with pulsing inner energy core
+    float ex = px + 38.0f, ey = py + ph * 0.5f;
+    static const uint8_t k_pulse[8] = { 130, 165, 205, 245, 255, 235, 195, 155 };
+    uint8_t core_hi = k_pulse[anim_step & 7u];
+    ovl_diamond(ex, ey, 21.0f, 21.0f, 44, 155, 230, 255);
+    ovl_diamond(ex, ey, 16.0f, 16.0f, 8, 18, 34, 255);
+    ovl_diamond(ex, ey, 9.5f, 9.5f, (uint8_t)(core_hi / 2), core_hi, 255, 255);
+    ovl_diamond(ex, ey, 4.0f, 4.0f, 235, 252, 255, 255);
+    ovl_rect(ex - 25.0f, ey - 1.5f, 6.0f, 3.0f, 75, 200, 255, 230);
+    ovl_rect(ex + 19.0f, ey - 1.5f, 6.0f, 3.0f, 75, 200, 255, 230);
+
+    // Right: Rotating 8-node radial spinner (clearly animates every tick)
+    float sx = px + pw - 38.0f, sy = py + ph * 0.5f;
+    static const float k_dir8[8][2] = {
+        {  0.000f, -1.000f }, {  0.707f, -0.707f },
+        {  1.000f,  0.000f }, {  0.707f,  0.707f },
+        {  0.000f,  1.000f }, { -0.707f,  0.707f },
+        { -1.000f,  0.000f }, { -0.707f, -0.707f }
+    };
+    int sp_head = (int)(anim_step & 7u);
+    for (int i = 0; i < 8; i++) {
+        int dist = (sp_head - i + 8) & 7;
+        uint8_t r = 20, g = 46, b = 78, a = 170;
+        float sz = 5.0f;
+        if (dist == 0)      { r = 225; g = 250; b = 255; a = 255; sz = 7.0f; }
+        else if (dist == 1) { r = 105; g = 228; b = 255; a = 248; sz = 6.2f; }
+        else if (dist == 2) { r = 54;  g = 172; b = 235; a = 225; sz = 5.6f; }
+        else if (dist == 3) { r = 30;  g = 108; b = 175; a = 195; sz = 5.2f; }
+        float nx = sx + k_dir8[i][0] * 16.5f - sz * 0.5f;
+        float ny = sy + k_dir8[i][1] * 16.5f - sz * 0.5f;
+        ovl_rect(nx, ny, sz, sz, r, g, b, a);
+    }
+    ovl_diamond(sx, sy, 4.5f, 4.5f, 70, 195, 255, 225);
+
+    // Center: Status text + animated 10-segment cyan scanner bar
+    float cx_left = px + 76.0f;
+    float cw = pw - 152.0f;
 
     const char *dots = (anim_step % 4u == 0u) ? "" :
                        (anim_step % 4u == 1u) ? "." :
                        (anim_step % 4u == 2u) ? ".." : "...";
     char line1[96];
     if (tex_cnt > 0 || obb_mb > 0) {
-        snprintf(line1, sizeof(line1), "LOADING%-3s   ASSETS:%uMB  TEX:%u",
+        snprintf(line1, sizeof(line1), "LOADING%-3s  ASSETS:%uMB  TEX:%u",
                  dots, (unsigned)obb_mb, (unsigned)tex_cnt);
     } else {
         snprintf(line1, sizeof(line1), "LOADING%-3s", dots);
     }
-    float w1 = ovl_text_width(line1, 1.8f);
-    ovl_text(px + (pw - w1) * 0.5f, py + 12.0f, 1.8f, line1, 224, 242, 255, 255);
+    float w1 = ovl_text_width(line1, 1.75f);
+    ovl_text(cx_left + (cw - w1) * 0.5f, py + 14.0f, 1.75f, line1, 228, 244, 255, 255);
 
-    // Animated 10-segment pulsing scanner bar (clearly indicates live progress, never frozen)
     const int segs = 10;
-    float bx = px + 28.0f, by = py + 38.0f, bw = pw - 56.0f, bh = 12.0f;
+    float bx = cx_left + 8.0f, by = py + 43.0f, bw = cw - 16.0f, bh = 13.0f;
     float gap = 5.0f;
     float sw = (bw - gap * (segs - 1)) / (float)segs;
     int head = (int)(anim_step % (uint32_t)segs);
     for (int i = 0; i < segs; i++) {
         int dist = (head - i + segs) % segs;
-        uint8_t r = 20, g = 42, b = 70, a = 220;
-        if (dist == 0)      { r = 130; g = 235; b = 255; a = 255; }
-        else if (dist == 1) { r = 70;  g = 190; b = 250; a = 245; }
-        else if (dist == 2) { r = 38;  g = 125; b = 195; a = 235; }
+        uint8_t r = 20, g = 42, b = 70, a = 225;
+        if (dist == 0)      { r = 150; g = 242; b = 255; a = 255; }
+        else if (dist == 1) { r = 74;  g = 196; b = 252; a = 248; }
+        else if (dist == 2) { r = 38;  g = 128; b = 200; a = 235; }
         ovl_rect(bx + (float)i * (sw + gap), by, sw, bh, r, g, b, a);
     }
 

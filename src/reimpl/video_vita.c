@@ -808,7 +808,15 @@ static void do_load_player(VitaVideoPlayer *vp) {
     }
 
     if (!av_ok) {
-        // Cutscene unavailable on this environment -> mark READY then END after Play() so game never hangs.
+        // Cutscene unavailable on this environment -> fill rgba_buf with opaque black (never re-upload
+        // stale titlescreen.mp4 pixels!) and deliver 1 clean black frame so EasyMovieTexture fires
+        // OnVideoFirstFrameReady, then auto-END after 150 ms so Unity advances immediately.
+        if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0 && vp->rgba_buf) {
+            size_t npx = (size_t)vp->out_w * (size_t)vp->out_h;
+            uint32_t *p32 = (uint32_t *)vp->rgba_buf;
+            for (size_t i = 0; i < npx; i++) p32[i] = 0xFF000000u; // opaque black RGBA
+        }
+        vp->frame_dirty = 1;
         vp->using_fallback = 1;
         vp->load_done = 1;
         vp->status = VIDEO_STATE_READY;
@@ -818,6 +826,19 @@ static void do_load_player(VitaVideoPlayer *vp) {
 
     vp->load_done = 1;
     vp->status = VIDEO_STATE_READY;
+}
+
+// Thread-safe fallback cutscene auto-END transition (called from GetStatus / IsUpdateFrame / UpdateTexture
+// so Unity's MediaPlayerCtrl.Update() always observes VIDEO_STATE_END even when avp == 0).
+static void check_fallback_cutscene_end(VitaVideoPlayer *vp) {
+    if (!vp || vp->is_title_bg || !vp->using_fallback || vp->status != VIDEO_STATE_PLAYING) return;
+    if (vp->frame_dirty) return; // deliver first clean black frame before transitioning to END
+    uint64_t now = sceKernelGetProcessTimeWide();
+    if (vp->play_start_us > 0 && now > vp->play_start_us && (now - vp->play_start_us) >= 150000ULL) {
+        LOGI("[VIDEO] Fallback cutscene auto-END (id=%d, file=\"%s\")", vp->id, vp->filename);
+        vp->pos_ms = vp->duration_ms;
+        vp->status = VIDEO_STATE_END;
+    }
 }
 
 static void do_update_texture(VitaVideoPlayer *vp) {
@@ -864,20 +885,16 @@ static void do_update_texture(VitaVideoPlayer *vp) {
             }
         }
     } else if (vp->using_fallback && !vp->is_title_bg && vp->status == VIDEO_STATE_PLAYING) {
-        uint64_t now = sceKernelGetProcessTimeWide();
-        if (vp->play_start_us > 0 && (now - vp->play_start_us) > 150000ULL) {
-            LOGI("[VIDEO] Fallback cutscene auto-END (id=%d)", vp->id);
-            vp->status = VIDEO_STATE_END;
-        }
+        check_fallback_cutscene_end(vp);
     }
 
     if (vp->frame_dirty && vp->gl_tex_id != 0 && vp->rgba_buf) {
         egl_shim_upload_video_rgba(vp->gl_tex_id, vp->out_w, vp->out_h, vp->rgba_buf);
         vp->frame_dirty = 0;
         static uint32_t upload_cnt = 0;
-        if (++upload_cnt <= 5) {
-            LOGI("[VIDEO] Uploaded RGBA frame #%u to GL tex=%u (%dx%d, decoded=%u)",
-                 upload_cnt, vp->gl_tex_id, vp->out_w, vp->out_h, vp->frames_decoded);
+        if (++upload_cnt <= 8) {
+            LOGI("[VIDEO] Uploaded RGBA frame #%u to GL tex=%u (%dx%d, decoded=%u, fallback=%d)",
+                 upload_cnt, vp->gl_tex_id, vp->out_w, vp->out_h, vp->frames_decoded, vp->using_fallback);
         }
     }
 }
@@ -930,9 +947,9 @@ void *video_vita_get_render_event_func(void) {
 
 int video_vita_is_playing(void) {
     for (int i = 0; i < MAX_VIDEO_PLAYERS; i++) {
-        if (g_players[i].in_use && g_players[i].status == VIDEO_STATE_PLAYING &&
-            (g_players[i].frames_decoded > 0 || g_players[i].using_fallback)) {
-            return 1;
+        if (g_players[i].in_use && g_players[i].status == VIDEO_STATE_PLAYING) {
+            if (g_players[i].frames_decoded > 0) return 1;
+            if (g_players[i].is_title_bg && g_players[i].using_fallback) return 1;
         }
     }
     return 0;
@@ -1045,6 +1062,7 @@ void video_vita_set_window_size(jobject obj) {
 jboolean video_vita_is_update_frame(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return JNI_FALSE;
+    check_fallback_cutscene_end(vp);
     return (vp->status == VIDEO_STATE_PLAYING && (avp_valid(vp->avp) || vp->frame_dirty)) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1054,12 +1072,15 @@ void video_vita_update_texture(jobject obj) {
 
 jint video_vita_get_status(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
-    return vp ? (jint)vp->status : VIDEO_STATE_NOT_READY;
+    if (!vp) return VIDEO_STATE_NOT_READY;
+    check_fallback_cutscene_end(vp);
+    return (jint)vp->status;
 }
 
 jint video_vita_get_seek_pos(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return 0;
+    check_fallback_cutscene_end(vp);
     if (avp_valid(vp->avp)) {
         uint64_t t = sceAvPlayerCurrentTime(vp->avp);
         if (t > 0) vp->pos_ms = (uint32_t)t;
