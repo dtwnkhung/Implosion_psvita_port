@@ -78,3 +78,21 @@ Nguyên nhân: nền menu là video `assets/movie/titlescreen.mp4` (OBB) phát q
 - Xác định sơ đồ nút gốc của game cho tay cầm Android (đọc từ metadata IL2CPP / input settings của game) và map Vita theo đúng: × xác nhận/tấn công, ○ quay lại/né, START menu, v.v. Ghi bảng map vào README.
 
 Thứ tự đề xuất: H5 → H1 → H3 → H2 → H4. Mỗi mục: commit riêng, cập nhật BUGS.md (FIXED chỉ khi người dùng xác nhận trên máy thật hoặc log máy thật chứng minh).
+
+## 8. M7 – Tốc độ load, UI loading, ổn định FPS (feedback máy thật hw_run_2, 2026-11-26)
+Người dùng: mượt hơn M5; overlay shader OK; nhưng sau logo Rayark là màn đen rất lâu (lâu hơn dịch shader), load vào màn chơi cũng đen không có tín hiệu; boss Chapter 1 FPS sụt liên tục, không chơi tiếp được.
+Log máy thật: `analysis/hw_run_2/boot.log` (12.9k dòng, 153 dòng [PERF]). Phân tích của Claude:
+
+**L1 – OBB sai định dạng (nguyên nhân chính load lâu):** OBB từ bản xapk mirror bị nén lại: 7.851/8.034 entry là **Deflate** (Unity yêu cầu Stored), 4 entry hỏng CRC (`sharedassets9.assets.split9`, 3 mp4). Log có 375 lỗi `Unknown compression method`, riêng `assets/bin/Data/09a40dbe1770a1e4dba5557c3cdec70c` thất bại 241 lần (Unity thử lại), mỗi lỗi in kèm stack. CPU Vita giải nén Deflate rất chậm.
+→ Viết `tools/repack_obb.py`: đọc OBB gốc, ghi OBB mới **mọi entry Stored**, giữ nguyên tên/thứ tự, căn lề dữ liệu 4 KB nếu có lợi cho đọc, báo cáo entry hỏng CRC (không bịa nội dung). Kết quả ~2,9 GB ra `../Implosion_never_lost_hope/vita_obb/` (KHÔNG commit). Kiểm lại bằng `unzip -lv` (0 Defl) và chạy Vita3K: 0 lỗi `Unknown compression method`. Ghi README: entry hỏng chỉ sửa được bằng OBB sạch từ Google Play.
+
+**L2 – Log quá nhiều trên đường nóng:** 8.411 dòng `[JNI] IsInstanceOf` (mỗi input event 2 dòng), log mỗi input event, 307 `GL_INVALID_ENUM` từ Unity (lỗi GL thật: tìm lệnh GL nào trả INVALID_ENUM trong shim và sửa), lỗi Unity kèm stack trace. Ghi file trên thẻ nhớ đồng bộ từng dòng là rất chậm trên máy thật.
+→ Build release: tắt log đường nóng (JNI IsInstanceOf/GetMethodID cache hit, input, nativeRender), rate-limit lỗi lặp (in 3 lần đầu + đếm), log ghi qua bộ đệm RAM và flush định kỳ/khi thoát, giữ [PERF].
+
+**L3 – Đứng hình đúng bội số 1 giây khi đánh boss:** cuối log FPS 1–2, `max=1000/2000/3000ms` gần như đúng bội số giây, không có dòng log nào khác xen giữa → gần chắc là **chờ có timeout 1 s** (pthread_cond_timedwait / sem_timedwait / futex / sceKernelWaitSema / chờ fence GPU hoặc audio/video) bị lỡ tín hiệu, không phải GPU quá tải (draws/frame ~150 như lúc bình thường). → Đo: trong shim bionic ghi lại mọi lần chờ trả về TIMEOUT ≥ 500 ms kèm LR caller (rate-limit), tìm thread/đối tượng; kiểm tra đồng hồ dùng cho timedwait (từng có lệch 2,64 h ở M1), wake-up bị mất ở cond_signal/broadcast, priority/affinity thread (Vita 3 lõi user), và luồng video/audio. Sửa nguyên nhân gốc, không “vá” bằng rút timeout.
+
+**L4 – FPS gameplay thường ~20 (avg 45 ms/khung, ~150 draw):** sau L2/L3 đo lại; tối ưu theo đo: CPU main thread (IL2CPP/GC), số draw, fill-rate (render nội bộ ~85% có tuỳ chọn trong config.ini), cache rebase EBO. Mục tiêu ≥30 FPS ổn định, boss không dưới 25.
+
+**L5 – UI loading:** màn đen sau logo Rayark và khi vào màn chơi. Hiện overlay “Đang tải…” + vòng xoay/thanh tiến trình bằng vita_overlay (như overlay shader) khi phát hiện đang tải: ví dụ không có draw call game > N khung, hoặc đang đọc OBB/asset nhiều, hoặc nativeRender trả frame trống; tắt khi frame game có nội dung. Không chặn/đổi luồng load của game.
+
+Thứ tự: L1 → L2 → L3 → L5 → L4. Mỗi mục commit riêng, đánh dấu PENDING_HW_TEST, gom bước thử vào `analysis/hw_test_queue.md` (gồm chép OBB mới ~2,9 GB thay OBB cũ trên thẻ — thẻ còn ~4,8 GB trống).

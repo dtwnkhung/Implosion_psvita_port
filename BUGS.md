@@ -64,3 +64,10 @@
     3. `src/jni/unity_jni.c`: `InputEvent.getDevice()` (0 tham số) xung đột `MID_getDevice` với `InputDevice.getDevice(int)` (1 tham số).
     4. `third_party/falso_jni/FalsoJNI.c`: `CallFloatMethod*`/`CallLongMethod*`/`CallVoidMethod*`/`CallNonvirtual*Method*` không gán `fjni_cur_this = obj`.
   - **Kiểm chứng hồi quy Vita3K** ([m6_h5_v3k_after_face_btns.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k_after_face_btns.png), [m6_h5_v3k_after_start.png](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k_after_start.png), [m6_h5_v3k.log](file:///Users/qn249_mac_mini/Projects/P_V/game_port/implosion_vita/analysis/verify/m6_h5_v3k.log)): Nhấn `□`, `×`, `○`, `△` trong Chapter 1-1 KHÔNG mở Pause (Warmech hành động bình thường); nhấn `START` mới mở menu Pause. Cập nhật bảng điều khiển trong `README.md`.
+
+## M7 – hw_run_2 (2026-11-26)
+- **L1 – OBB Deflate + 4 entry hỏng CRC → load rất lâu, 375 lỗi Unknown compression method**: OPEN
+- **L2 – Log đường nóng (8.4k IsInstanceOf, 307 GL_INVALID_ENUM) làm chậm máy thật**: OPEN
+- **L3 – Boss Ch1 đứng hình bội số 1 s (chờ timeout)**: OPEN
+- **L4 – FPS gameplay ~20**: OPEN
+- **L5 – Màn đen khi load (sau Rayark, vào màn chơi) không có chỉ báo**: OPEN
