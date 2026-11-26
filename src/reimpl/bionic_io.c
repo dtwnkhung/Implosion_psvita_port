@@ -608,9 +608,53 @@ int bionic_truncate(const char *path, off_t length) {
     return rc;
 }
 
+// Regions handed out by bionic_mmap, so munmap only frees real allocation starts.
+#define MMAP_TRACK_MAX 4096
+static struct { void *base; size_t len; } g_mmap_regions[MMAP_TRACK_MAX];
+static SceKernelLwMutexWork g_mmap_lock;
+static int g_mmap_lock_inited;
+
+static void mmap_lock(void) {
+    if (!g_mmap_lock_inited) {
+        sceKernelCreateLwMutex(&g_mmap_lock, "bionic_mmap", 0, 0, NULL);
+        g_mmap_lock_inited = 1;
+    }
+    sceKernelLockLwMutex(&g_mmap_lock, 1, NULL);
+}
+static void mmap_unlock(void) { sceKernelUnlockLwMutex(&g_mmap_lock, 1); }
+
+static int mmap_find_containing(void *addr, size_t length) {
+    uintptr_t a = (uintptr_t)addr;
+    for (int i = 0; i < MMAP_TRACK_MAX; i++) {
+        uintptr_t b = (uintptr_t)g_mmap_regions[i].base;
+        if (b && a >= b && a + length <= b + g_mmap_regions[i].len) return i;
+    }
+    return -1;
+}
+
+#define BIONIC_MAP_FIXED 0x10
+
 void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
-    (void)addr; (void)prot; (void)flags;
+    (void)prot;
     if (length == 0) return MAP_FAILED_PTR;
+
+    // MAP_FIXED over memory we already handed out (Boehm GC GC_unmap/GC_remap use
+    // mmap(PROT_NONE|..., MAP_FIXED) on sub-ranges of its heap). Android keeps the
+    // address; returning a different one makes the GC abort(). Keep the backing,
+    // honour "fresh anonymous pages" by zeroing.
+    if ((flags & BIONIC_MAP_FIXED) && addr && fd < 0) {
+        mmap_lock();
+        int idx = mmap_find_containing(addr, length);
+        mmap_unlock();
+        if (idx >= 0) {
+            memset(addr, 0, length);
+            return addr;
+        }
+        LOGE("mmap(MAP_FIXED %p, %u B) outside known regions", addr, (unsigned)length);
+        errno = ENOMEM;
+        return MAP_FAILED_PTR;
+    }
+
     void *mem = memalign(4096, length);
     if (!mem) {
         LOGE("mmap(%u B, fd=%d, off=%ld) OOM", (unsigned)length, fd, (long)offset);
@@ -638,12 +682,29 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
     } else {
         memset(mem, 0, length);
     }
+    mmap_lock();
+    for (int i = 0; i < MMAP_TRACK_MAX; i++) {
+        if (!g_mmap_regions[i].base) { g_mmap_regions[i].base = mem; g_mmap_regions[i].len = length; break; }
+    }
+    mmap_unlock();
     return mem;
 }
 
 int bionic_munmap(void *addr, size_t length) {
-    (void)length;
-    if (addr && addr != MAP_FAILED_PTR) free(addr);
+    if (!addr || addr == MAP_FAILED_PTR) return 0;
+    mmap_lock();
+    int whole = -1;
+    for (int i = 0; i < MMAP_TRACK_MAX; i++) {
+        if (g_mmap_regions[i].base == addr) { whole = i; break; }
+    }
+    if (whole >= 0 && length >= g_mmap_regions[whole].len) {
+        g_mmap_regions[whole].base = NULL;
+        mmap_unlock();
+        free(addr);
+        return 0;
+    }
+    mmap_unlock();
+    // Partial unmap (or unknown pointer): never free() an interior pointer.
     return 0;
 }
 
