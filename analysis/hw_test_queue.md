@@ -1,82 +1,71 @@
-# Hàng đợi kiểm thử máy thật PS Vita — M6 (`hw_run_2`)
+# Hàng đợi kiểm thử máy thật PS Vita — M7 (`hw_run_3`)
 
 - **Ngày chuẩn bị**: 2026-11-26
-- **Commit bản dựng sẵn sàng**: `84daa13` (`main`, chuỗi M6 đầy đủ **H5 → H1 → H3 → H2 → H4**, `IMPL_TEST_HARNESS=OFF`)
-- **Trạng thái thẻ nhớ `/Volumes/VITA` lúc tạo danh sách**: **Chưa mount** (`ls /Volumes` chỉ có `Macintosh HD`). Chưa ghi tệp vào thẻ.
-- **Trạng thái H1–H5 trong `BUGS.md`**: Toàn bộ đang ở **`PENDING_HW_TEST`** (chỉ chuyển `FIXED` sau khi xác nhận trên máy thật + kéo `boot.log` về `analysis/hw_run_2/`).
+- **Commit bản dựng đã chép sẵn lên thẻ**: `6a20c4c` (`main`, chuỗi M7 đầy đủ **L1 → L2 → L3 → L5 → L4**, bản release `IMPL_TEST_HARNESS=OFF`, 0 hook IL2CPP/game mới)
+- **Trạng thái thẻ nhớ `/Volumes/VITA`**: **Đã mount và đã chép xong toàn bộ tệp M7** (chỉ ghi vào `/Volumes/VITA/app/IMPL00001/` và `/Volumes/VITA/data/implosion/`, đã kiểm `cmp` byte-for-byte + đối khớp dung lượng OBB + `sync`).
+- **Trạng thái L1–L5 trong `BUGS.md`**: Toàn bộ đang ở **`PENDING_HW_TEST`** (chỉ chuyển `FIXED` sau khi xác nhận trên máy thật + kéo `boot.log` về `analysis/hw_run_3/`).
 
 ---
 
-## 1. Các tệp bản dựng đã sẵn sàng (chỉ chép vào `app/IMPL00001` và `data/implosion`)
+## 1. Các tệp đã được chép sẵn lên `/Volumes/VITA`
 
-| Tệp nguồn trong repo / máy Mac | Đích trên thẻ nhớ PS Vita (`ux0:`) | Ghi chú |
+| Tệp nguồn (repo / máy Mac) | Đích trên thẻ nhớ PS Vita (`ux0:`) | Kích thước & kiểm chứng |
 |---|---|---|
-| `build_vita/implosion_vita.vpk` (1,0 MB) | Cài qua VitaShell (khuyến nghị cho lần này) | Cập nhật đồng bộ `eboot.bin`, `param.sfo` (`STITLE="Implosion"`), `icon0.png`, `pic0.png`, `livearea/contents/*` và tự làm mới cache LiveArea của Vita OS |
-| `build_vita/implosion_vita.self` (701 KB) | `/Volumes/VITA/app/IMPL00001/eboot.bin` | Dùng nếu cập nhật nhanh trực tiếp qua thẻ (lưu ý: muốn LiveArea/icon H1 đổi mới trên màn hình chính Vita cần cài lại VPK hoặc Refresh LiveArea trong VitaShell) |
-| `build_vita/sce_sys/*` | `/Volumes/VITA/app/IMPL00001/sce_sys/` | Gồm `icon0.png` (128×128), `pic0.png` (960×544), `livearea/contents/bg.png` (840×500), `startup.png` (280×158), `template.xml` (đều 8-bit indexed PNG) |
-| `~/Library/Application Support/Vita3K/Vita3K/fs/ux0/data/implosion/movie_vita/` | `/Volumes/VITA/data/implosion/movie_vita/` | Tùy chọn nhưng **rất khuyến nghị cho H3**: gồm `movie/titlescreen.mp4` (512×288 H.264 Baseline L3.0, 6,8 MB) và `titlescreen_bg.vbg` (576 KB khung nền tĩnh dự phòng). Cutscene OBB (`L01S01.mp4`, v.v.) tự đọc trực tiếp zero-copy từ file `.obb` sẵn có. |
+| `build_vita/implosion_vita.self` (`6a20c4c`) | `/Volumes/VITA/app/IMPL00001/eboot.bin` | `687 KB` (`cmp` khớp 100% byte-for-byte) — **chạy thẳng từ bubble Implosion trên màn hình chính**, không cần cài lại VPK vì `sce_sys/` không đổi từ M6 |
+| `build_vita/implosion_vita.vpk` (`6a20c4c`) | `/Volumes/VITA/data/implosion/Implosion_M7.vpk` | `996 KB` (`cmp` khớp 100%, bản dự phòng nếu muốn cài lại qua VitaShell) |
+| `../Implosion_never_lost_hope/vita_obb/main.200463000.com.rayark.implosion.obb` | `/Volumes/VITA/data/implosion/main.200463000.com.rayark.implosion.obb` | `3.086.753.619 B` (`2,875 GiB`, **100% STORED, căn lề 4 KB**, `0 Defl`, đã thay thế OBB Deflate 1,9 GiB cũ và đã kiểm chứng 0 lỗi `Unknown compression method` trên Vita3K) |
 
-### Lệnh chép an toàn khi cắm thẻ `/Volumes/VITA` (CHỈ đụng `IMPL00001` & `data/implosion`)
-
-```bash
-# Cách A (khuyến nghị để kiểm chứng cả H1 LiveArea): chép VPK vào ux0:data/implosion/ rồi cài bằng VitaShell
-cp build_vita/implosion_vita.vpk /Volumes/VITA/data/implosion/implosion_vita.vpk
-
-# Cách B (cập nhật trực tiếp app/IMPL00001):
-cp build_vita/implosion_vita.self /Volumes/VITA/app/IMPL00001/eboot.bin
-cp build_vita/implosion_vita.vpk_param.sfo /Volumes/VITA/app/IMPL00001/sce_sys/param.sfo
-mkdir -p /Volumes/VITA/app/IMPL00001/sce_sys/livearea/contents
-cp build_vita/sce_sys/icon0.png build_vita/sce_sys/pic0.png /Volumes/VITA/app/IMPL00001/sce_sys/
-cp build_vita/sce_sys/livearea/contents/* /Volumes/VITA/app/IMPL00001/sce_sys/livearea/contents/
-
-# Tùy chọn H3 (video nền menu 512x288 + ảnh nền dự phòng):
-mkdir -p /Volumes/VITA/data/implosion/movie_vita/movie
-cp "$HOME/Library/Application Support/Vita3K/Vita3K/fs/ux0/data/implosion/movie_vita/titlescreen_bg.vbg" \
-   /Volumes/VITA/data/implosion/movie_vita/
-cp "$HOME/Library/Application Support/Vita3K/Vita3K/fs/ux0/data/implosion/movie_vita/movie/titlescreen.mp4" \
-   /Volumes/VITA/data/implosion/movie_vita/movie/
-```
-
-*(Tùy chọn cho H3 nếu cutscene 720p đọc trực tiếp từ OBB có giật trên máy thật: chạy `python3 tools/transcode_movies.py --obb ../Implosion_never_lost_hope/extracted/Android/obb/com.rayark.implosion/main.200463000.com.rayark.implosion.obb --out-dir /Volumes/VITA/data/implosion/movie_vita --all` để transcode toàn bộ video sang 512×288 Baseline L3.0.)*
+> **Lưu ý về OBB sạch Google Play (v1.5.6)**: Bản OBB STORED hiện tại được đóng gói lại từ xapk mirror (`7.968` entry hợp lệ; `66` entry hỏng không giải nén được ở nguồn đã bị bỏ qua minh bạch, xem `../Implosion_never_lost_hope/vita_obb/repack_report.txt`). Khi người dùng có OBB sạch v1.5.6 đặt tại `../Implosion_never_lost_hope/clean_obb/`, chỉ cần chạy lại `tools/repack_obb.py` từ bản sạch đó rồi chép đè vào `ux0:data/implosion/`.
 
 ---
 
-## 2. Quy trình kiểm thử trên máy PS Vita thật (5 mục H1–H5)
+## 2. Quy trình kiểm thử trên máy PS Vita thật (`hw_run_3` — 5 mục L1–L5)
 
-1. **H1 – Icon & LiveArea** (`3b8867e`):
-   - Kiểm tra bong bóng (bubble) trên màn hình chính PS Vita hiển thị icon `Implosion` (không còn vòng tròn rỗng/mặc định) và tên `"Implosion"`.
-   - Chạm mở trang LiveArea: kiểm tra ảnh nền `bg.png`, nút khởi động `startup.png`, và màn hình splash `pic0.png` khi nhấn mở game.
-2. **H2 – Tiến độ nạp/biên dịch shader & bộ nhớ đệm lần 2** (`0ab4bc0`):
-   - **Lần chạy 1**: Quan sát màn hình tiến độ khởi động `IMPLOSION - NEVER LOSE HOPE - PS VITA` chạy qua các mốc nạp `.so` → khởi tạo Unity → biên dịch shader (không còn màn đen im lặng). Khi vào Chapter 1-1 lần đầu, quan sát banner `"COMPILING SHADERS"` ở đáy màn hình nếu có shader mới biên dịch.
-   - **Lần chạy 2** (thoát game rồi mở lại): Xác nhận vào menu nhanh rõ rệt nhờ cache GXP (`ux0:data/implosion/shader_cache/v5/`), các dòng `[SHADER]` trong `boot.log` báo `HIT`.
-3. **H3 – Video nền Menu & Cutscene** (`a548d86` + `84daa13`):
-   - Ở màn hình Main Menu (`CAMPAIGN / EXTRA / OPTIONS`): xác nhận nền xanh vũ trụ `titlescreen.mp4` **chuyển động mượt** (không còn màn đen) hoặc ít nhất hiển thị nền tĩnh `titlescreen_bg.vbg`.
-   - Chọn `CAMPAIGN`: xác nhận cutscene mở màn `L01S01.mp4` phát được hình + tiếng (hoặc bỏ qua/chuyển tiếp mượt vào Chapter 1-1 mà không treo hay crash).
-4. **H5 – Ánh xạ nút tay cầm trong gameplay** (`916746e`):
-   - Vào Chapter 1-1 gameplay (sau đoạn hội thoại & hướng dẫn).
-   - Nhấn lần lượt **`□`**, **`×`**, **`○`**, **`△`**: xác nhận **KHÔNG nút nào mở menu Pause**.
-   - Kiểm tra chức năng đúng: **`□`** = đánh cận chiến, **`×`** = né/dash, **giữ `R` + `○`/`△`/`□`** = kỹ năng ARK, **cần analog trái** = di chuyển, **cần analog phải** = ngắm & bắn súng, **`START`** = mở menu Pause.
-5. **H4 – Hiệu năng gameplay, HUD FPS & tùy chọn `config.ini`** (`84daa13`):
-   - Trong Chapter 1-1 (đặc biệt lúc đánh quái/di chuyển), bấm tổ hợp **`L + R + SELECT`** để bật HUD góc trên trái (`FPS / MS (MAX) / DRW / RAM / VRAM / HEAP`) — xác nhận không kích hoạt Pause, bấm lần nữa để tắt.
-   - Chơi thực tế 2–3 phút để `[PERF]` ghi đủ mẫu vào `ux0:data/implosion/boot.log` (mỗi 2 giây một dòng).
-   - *(Tùy chọn)* Nếu muốn thử cân bằng độ mượt/độ nét trên máy thật, tạo tệp `ux0:data/implosion/config.ini` thử:
+Sau khi ngắt kết nối USB an toàn trên máy Mac / VitaShell, mở thẳng bubble **Implosion** trên màn hình chính PS Vita và kiểm tra theo thứ tự:
+
+1. **L1 – Tốc độ load OBB STORED (sau logo Rayark & vào màn chơi)** (`90d89ba`):
+   - Quan sát thời gian từ lúc qua logo Rayark tới Main Menu và từ lúc chọn `CAMPAIGN` (hoặc Chapter 1-1) tới lúc vào gameplay 3D.
+   - Xác nhận nhanh hơn rõ rệt so với `hw_run_2`, cutscene chưa transcode bỏ qua tức thì (không khựng 2 giây).
+   - Sau khi kéo `boot.log`, đối chiếu xác nhận **`0` lỗi `Unknown compression method`** (trước là `375`).
+2. **L5 – Overlay UI loading động** (`85037c8`):
+   - Quan sát sau logo Rayark và lúc nạp vào màn chơi: phải xuất hiện khung **`LOADING...  ASSETS:XMB  TEX:Y`** kèm thanh quét 10 đoạn xanh cyan chạy động ở cạnh đáy màn hình (không còn màn đen im lặng tưởng treo).
+   - Xác nhận banner **tự ẩn hoàn toàn** ngay khi Main Menu hoặc gameplay Chapter 1 hiện ra (không bị đọng banner trong lúc chơi).
+3. **L2 – Sạch lỗi `GL_INVALID_ENUM` & log đường nóng** (`72f71cb`):
+   - Chơi tự nhiên, nhấn nhiều nút/cần analog (trước đây mỗi input ghi 2 dòng `IsInstanceOf` đồng bộ xuống thẻ).
+   - Sau khi kéo `boot.log`, xác nhận: **`GL_INVALID_ENUM = 0`** (từ `307`), **`IsInstanceOf` ≤ 1** (từ `8.411`), file log gọn và có đầy đủ `[PERF]` được ghi qua bộ đệm RAM 32 KB.
+4. **L4 – FPS gameplay thường & độ phân giải phần cứng `720×408`** (`6a20c4c`):
+   - Trong Chapter 1-1, bấm **`L + R + SELECT`** bật HUD góc trên trái (`FPS / MS (MAX) / DRW / RAM / VRAM / HEAP`) — xác nhận HUD hiển thị sắc nét đúng tỉ lệ, cảm ứng chạm các nút menu/UI chính xác.
+   - Quan sát FPS gameplay thường (mục tiêu **≥30 FPS ổn định**, trước là ~20 FPS ở `960×544`).
+   - *(Tùy chọn so sánh)* Nếu muốn so sánh trực tiếp độ nét vs FPS, tạo tệp `ux0:data/implosion/config.ini`:
      ```ini
      show_fps=1
-     fps_cap=30
-     max_tex_dim=256
+     render_scale=75   # mặc định 720x408 (HW scaler); thử 100 (960x544 gốc) hoặc 67 (640x368)
+     fps_cap=0         # thử 30 nếu muốn khóa nhịp 30 FPS đều
+     max_tex_dim=512   # thử 256 nếu muốn giảm thêm tải texture
      ```
+5. **L3 – Boss Chapter 1 không còn đứng hình bội số 1 giây** (`fb63b5d`):
+   - Chơi tới **Boss Chapter 1** (điểm đứng hình `1000 / 2000 / 3000 ms` ở `hw_run_2`) và đánh boss 1–2 phút.
+   - Xác nhận **không còn hiện tượng khựng cứng 1 s / 2 s / 3 s**, FPS boss ổn định (mục tiêu không tụt dưới 25 FPS).
+   - Kiểm tra sau trong `boot.log`: xem `vgl_ram` / `vgl_vram` còn dư, `miss=0` trong `rebased(...)`, và `0` dòng `[WAIT-TIMEOUT]`.
 
 ---
 
-## 3. Thu hồi bằng chứng sau khi chạy trên máy thật (`analysis/hw_run_2/`)
+## 3. Thu hồi bằng chứng sau khi chạy trên máy thật (`analysis/hw_run_3/`)
 
-Sau khi thử xong trên PS Vita và mount lại thẻ nhớ vào `/Volumes/VITA`, chạy:
+Sau khi thử xong trên PS Vita và cắm lại USB VitaShell (`/Volumes/VITA`), chạy:
 
 ```bash
-mkdir -p analysis/hw_run_2
-cp /Volumes/VITA/data/implosion/boot.log analysis/hw_run_2/boot.log
-ls -la /Volumes/VITA/data/psp2core-*.psp2dmp 2>/dev/null && cp /Volumes/VITA/data/psp2core-*.psp2dmp analysis/hw_run_2/ || true
-grep -E '\[PERF\]|\[SHADER\]|\[VIDEO\]|\[INPUT\]|\[CFG\]|\[AUDIO\]' analysis/hw_run_2/boot.log | tail -n 80
+mkdir -p analysis/hw_run_3
+cp /Volumes/VITA/data/implosion/boot.log analysis/hw_run_3/boot.log
+ls -la /Volumes/VITA/data/psp2core-*.psp2dmp 2>/dev/null && cp /Volumes/VITA/data/psp2core-*.psp2dmp analysis/hw_run_3/ || true
+
+echo "=== KIỂM TRA M7 (L1-L5) ==="
+echo -n "Unknown compression: "; grep -c "Unknown compression" analysis/hw_run_3/boot.log || true
+echo -n "GL_INVALID_ENUM: ";     grep -c "GL_INVALID_ENUM" analysis/hw_run_3/boot.log || true
+echo -n "IsInstanceOf: ";        grep -c "IsInstanceOf" analysis/hw_run_3/boot.log || true
+echo -n "WAIT-TIMEOUT: ";        grep -c "\[WAIT-TIMEOUT\]" analysis/hw_run_3/boot.log || true
+echo -n "LOAD-UI events: ";      grep -c "\[LOAD-UI\]" analysis/hw_run_3/boot.log || true
+grep -E 'Initializing vitaGL|\[CFG\]|\[SHADER\] Boot-to-frame1|\[LOAD-UI\]|\[WAIT-TIMEOUT\]|\[PERF\]' analysis/hw_run_3/boot.log | tail -n 80
 ```
 
-Dựa trên phản hồi của người dùng và `analysis/hw_run_2/boot.log`, ta sẽ chốt `FIXED` các mục đã đạt và tiếp tục tinh chỉnh (đặc biệt H4 nếu FPS máy thật vẫn chưa đạt mục tiêu).
+Dựa trên phản hồi của người dùng và `analysis/hw_run_3/boot.log`, ta sẽ xác minh từng mục L1–L5 để đóng `FIXED` trong `BUGS.md` (cùng các mục M6 H1–H5 đã đạt từ `hw_run_2` + `hw_run_3`).
