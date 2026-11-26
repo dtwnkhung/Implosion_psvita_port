@@ -344,8 +344,12 @@ int bionic_open(const char *path, int flags, ...) {
         g_fd_table[fd].flags = nflags & ~(O_CREAT | O_TRUNC | O_EXCL);
         snprintf(g_fd_table[fd].path, sizeof(g_fd_table[fd].path), "%s", mapped);
     }
-    if (fd < 0 && path && strstr(path, "/proc/") == NULL && strstr(path, "/sys/") == NULL) {
-        LOGW("open(%s -> %s, 0x%x) failed (errno=%d)", path, mapped, flags, errno);
+    if (fd < 0 && path && strstr(path, "/proc/") == NULL && strstr(path, "/sys/") == NULL &&
+        strstr(path, "ArchivedEvents") == NULL) {
+        static int open_fail_logs = 0;
+        if (++open_fail_logs <= 5) {
+            LOGW("open(%s -> %s, 0x%x) failed (errno=%d)", path, mapped, flags, errno);
+        }
     }
     return fd;
 }

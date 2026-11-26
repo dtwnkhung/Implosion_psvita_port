@@ -186,6 +186,7 @@ static void dispatch_key(inject_event_fn fn, jobject player, int keycode, int ac
         : AINPUT_SOURCE_GAMEPAD;
     ke->device_id = 1;
     ke->time_ms = now_ms();
+#ifdef IMPL_TEST_HARNESS
     static int key_logs = 0;
     if (++key_logs <= 80) {
         LOGI("[INPUT] KeyEvent %s %s keycode=%d src=0x%x",
@@ -193,6 +194,7 @@ static void dispatch_key(inject_event_fn fn, jobject player, int keycode, int ac
              (action == AKEY_EVENT_ACTION_DOWN) ? "DOWN" : "UP",
              keycode, ke->source);
     }
+#endif
     fn(&jni, player, (jobject)ke);
 }
 
@@ -207,6 +209,7 @@ static void dispatch_touch_event(inject_event_fn fn, jobject player, int action,
     me->time_ms = now_ms();
     me->ptr_cnt = cnt;
     memcpy(me->ptrs, ptrs, (size_t)cnt * sizeof(TouchPointer));
+#ifdef IMPL_TEST_HARNESS
     static int touch_logs = 0;
     if ((action & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_MOVE && ++touch_logs <= 30) {
         int idx = (action >> AMOTION_EVENT_ACTION_POINTER_SHIFT) & 0xFF;
@@ -214,6 +217,7 @@ static void dispatch_touch_event(inject_event_fn fn, jobject player, int action,
         LOGI("[INPUT] Touch MotionEvent action=0x%x ptrs=%d pos=(%.1f, %.1f)",
              action, cnt, ptrs[idx].x, ptrs[idx].y);
     }
+#endif
     fn(&jni, player, (jobject)me);
 }
 

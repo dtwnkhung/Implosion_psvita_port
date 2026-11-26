@@ -175,6 +175,8 @@ static void gl_shim_GetIntegerv(GLenum pname, GLint *params) {
             *params = 256; return;
         case 0x8073: // GL_MAX_3D_TEXTURE_SIZE
             *params = 256; return;
+        case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+            *params = 1; return;
         default:
             glGetIntegerv(pname, params);
             return;
@@ -1298,7 +1300,47 @@ static void gl_shim_BindFramebuffer(GLenum target, GLuint fb) {
     }
     glBindFramebuffer(target, fb);
 }
+static int is_unsupported_vgl_cap(GLenum cap) {
+    switch (cap) {
+        case 0x0BD0: // GL_DITHER
+        case 0x809D: // GL_MULTISAMPLE
+        case 0x809E: // GL_SAMPLE_ALPHA_TO_COVERAGE
+        case 0x80A0: // GL_SAMPLE_COVERAGE
+        case 0x8C89: // GL_RASTERIZER_DISCARD
+        case 0x8D69: // GL_PRIMITIVE_RESTART_FIXED_INDEX
+        case 0x8DB9: // GL_FRAMEBUFFER_SRGB
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static void gl_shim_PixelStorei(GLenum pname, GLint param) {
+    // vitaGL's glPixelStorei only supports GL_UNPACK_ROW_LENGTH (0x0CF2) and sets GL_INVALID_ENUM
+    // for standard ES2/ES3 alignment pnames (GL_PACK_ALIGNMENT 0x0D05, GL_UNPACK_ALIGNMENT 0x0CF5),
+    // which caused 300+ Unity OPENGL NATIVE PLUG-IN ERROR logs per session (L2).
+    if (pname == 0x0CF2 /* GL_UNPACK_ROW_LENGTH */) {
+        glPixelStorei(pname, param);
+        return;
+    }
+    switch (pname) {
+        case 0x0D05: // GL_PACK_ALIGNMENT
+        case 0x0CF5: // GL_UNPACK_ALIGNMENT
+        case 0x0CF3: // GL_UNPACK_SKIP_ROWS
+        case 0x0CF4: // GL_UNPACK_SKIP_PIXELS
+        case 0x0D02: // GL_PACK_ROW_LENGTH
+        case 0x0D03: // GL_PACK_SKIP_ROWS
+        case 0x0D04: // GL_PACK_SKIP_PIXELS
+        case 0x806D: // GL_UNPACK_SKIP_IMAGES
+        case 0x806E: // GL_UNPACK_IMAGE_HEIGHT
+            return;
+        default:
+            return;
+    }
+}
+
 static void gl_shim_Enable(GLenum cap) {
+    if (is_unsupported_vgl_cap(cap)) return;
     switch (cap) {
         case GL_SCISSOR_TEST: g_st_scissor_en = 1; break;
         case GL_DEPTH_TEST:   g_st_depth_en   = 1; break;
@@ -1310,6 +1352,7 @@ static void gl_shim_Enable(GLenum cap) {
     glEnable(cap);
 }
 static void gl_shim_Disable(GLenum cap) {
+    if (is_unsupported_vgl_cap(cap)) return;
     switch (cap) {
         case GL_SCISSOR_TEST: g_st_scissor_en = 0; break;
         case GL_DEPTH_TEST:   g_st_depth_en   = 0; break;
@@ -1396,6 +1439,9 @@ static void gl_shim_ActiveTexture(GLenum tex) {
     glActiveTexture(tex);
 }
 static void gl_shim_TexParameteri(GLenum target, GLenum pname, GLint param) {
+    if (target == 0x806F /* GL_TEXTURE_3D */ || target == 0x8C1A /* GL_TEXTURE_2D_ARRAY */) {
+        return;
+    }
     // Track GLES3 texture swizzle state per texture for RGBA8 upload emulation;
     // ignore other GLES3-only texture parameters unsupported by vitaGL.
     if (pname >= 0x8E42 && pname <= 0x8E45) { // GL_TEXTURE_SWIZZLE_R/G/B/A
@@ -1424,6 +1470,9 @@ static void gl_shim_TexParameteri(GLenum target, GLenum pname, GLint param) {
 }
 
 static void gl_shim_BindTexture(GLenum target, GLuint tex) {
+    if (target == 0x806F /* GL_TEXTURE_3D */ || target == 0x8C1A /* GL_TEXTURE_2D_ARRAY */) {
+        return;
+    }
     if (target == GL_TEXTURE_2D) {
         g_bound_tex_2d = tex;
     }
@@ -1754,6 +1803,7 @@ void *egl_shim_get_proc_address(const char *procname) {
     if (strcmp(procname, "glScissor") == 0) return (void *)gl_shim_Scissor;
     if (strcmp(procname, "glEnable") == 0) return (void *)gl_shim_Enable;
     if (strcmp(procname, "glDisable") == 0) return (void *)gl_shim_Disable;
+    if (strcmp(procname, "glPixelStorei") == 0) return (void *)gl_shim_PixelStorei;
     if (strcmp(procname, "glDepthMask") == 0) return (void *)gl_shim_DepthMask;
     if (strcmp(procname, "glColorMask") == 0) return (void *)gl_shim_ColorMask;
     if (strcmp(procname, "glBlendFunc") == 0) return (void *)gl_shim_BlendFunc;
@@ -2048,6 +2098,7 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                  dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm,
                  lpddr_mb, cdram_mb, heap_u_mb, heap_f_mb,
                  g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL));
+            impl_log_flush();
 
             g_hud_fps = (float)fps;
             g_hud_avg_ms = (float)avg_ms;

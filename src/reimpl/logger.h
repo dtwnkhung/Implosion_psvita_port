@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 void impl_log_init(const char *path);
+void impl_log_flush(void);
 void impl_log_close(void);
 void impl_log_vprintf(const char *tag, const char *fmt, va_list ap);
 void impl_log_printf(const char *tag, const char *fmt, ...);

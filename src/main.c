@@ -157,9 +157,15 @@ int main(int argc, char *argv[]) {
         input_vita_poll_and_inject(player);
         jboolean cont = fn_render(&jni, player);
         frame++;
+#ifdef IMPL_TEST_HARNESS
         if (frame == 1 || (frame % 60) == 0) {
             LOGI("nativeRender frame=%d ret=%d", frame, (int)cont);
         }
+#else
+        if (frame == 1) {
+            LOGI("nativeRender frame=1 ret=%d", (int)cont);
+        }
+#endif
         if (!cont) {
             LOGI("nativeRender returned false at frame %d, stopping.", frame);
             break;

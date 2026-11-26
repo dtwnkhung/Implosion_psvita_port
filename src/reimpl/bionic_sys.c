@@ -57,15 +57,83 @@ static const char *prio_str(int p) {
     }
 }
 
+// Rate-limit repeated Android/Unity log messages (first 3 occurrences + periodic repeat counts)
+// so Unity error/stack-trace storms cannot stall SD card I/O on real PS Vita (L2).
+#define AND_LOG_BUCKETS 32
+typedef struct {
+    uint32_t hash;
+    uint32_t count;
+} AndLogRec;
+static AndLogRec g_and_log_rl[AND_LOG_BUCKETS];
+static uint32_t  g_and_log_rl_next = 0;
+
+static uint32_t hash_and_msg_prefix(int prio, const char *tag, const char *text) {
+    uint32_t h = 2166136261u ^ (uint32_t)prio;
+    if (tag) {
+        for (const char *p = tag; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    }
+    if (text) {
+        for (int i = 0; i < 80 && text[i] && text[i] != '\n' && text[i] != '\r'; i++) {
+            h = (h ^ (uint8_t)text[i]) * 16777619u;
+        }
+    }
+    return h ? h : 1u;
+}
+
+static void emit_android_log_rl(int prio, const char *tag, const char *text) {
+    const char *t = tag ? tag : "?";
+    const char *s = text ? text : "";
+    uint32_t h = hash_and_msg_prefix(prio, t, s);
+    uint32_t cnt = 1;
+    int found = -1;
+    for (int i = 0; i < AND_LOG_BUCKETS; i++) {
+        if (g_and_log_rl[i].hash == h) {
+            found = i;
+            break;
+        }
+    }
+    if (found >= 0) {
+        cnt = ++g_and_log_rl[found].count;
+    } else {
+        uint32_t slot = g_and_log_rl_next++ & (AND_LOG_BUCKETS - 1u);
+        g_and_log_rl[slot].hash = h;
+        g_and_log_rl[slot].count = 1;
+    }
+    if (cnt <= 3u) {
+        if (cnt > 1u) {
+            // Trim trailing stack trace on repeats 2..3 to keep boot.log concise
+            char trimmed[256];
+            size_t len = 0;
+            while (s[len] && s[len] != '\n' && s[len] != '\r' && len < sizeof(trimmed) - 1) {
+                trimmed[len] = s[len];
+                len++;
+            }
+            trimmed[len] = '\0';
+            impl_log_printf(prio_str(prio), "[%s] %s (repeat #%u)", t, trimmed, (unsigned)cnt);
+        } else {
+            impl_log_printf(prio_str(prio), "[%s] %s", t, s);
+        }
+    } else if ((cnt % 100u) == 0u) {
+        char trimmed[160];
+        size_t len = 0;
+        while (s[len] && s[len] != '\n' && s[len] != '\r' && len < sizeof(trimmed) - 1) {
+            trimmed[len] = s[len];
+            len++;
+        }
+        trimmed[len] = '\0';
+        impl_log_printf(prio_str(prio), "[%s] %s (suppressed %u repeats)", t, trimmed, (unsigned)(cnt - 3u));
+    }
+}
+
 int bionic_android_log_write(int prio, const char *tag, const char *text) {
-    impl_log_printf(prio_str(prio), "[%s] %s", tag ? tag : "?", text ? text : "");
+    emit_android_log_rl(prio, tag, text);
     return 0;
 }
 
 int bionic_android_log_vprint(int prio, const char *tag, const char *fmt, va_list ap) {
     char buf[1400];
     vsnprintf(buf, sizeof(buf), fmt ? fmt : "", ap);
-    impl_log_printf(prio_str(prio), "[%s] %s", tag ? tag : "?", buf);
+    emit_android_log_rl(prio, tag, buf);
     return 0;
 }
 
@@ -429,14 +497,17 @@ int bionic_dladdr(const void *addr, void *info_ptr) {
 
 void bionic_stack_chk_fail(void) {
     LOGE("FATAL: __stack_chk_fail called from %p", __builtin_return_address(0));
+    impl_log_flush();
     sceClibAbort();
 }
 void bionic_abort(void) {
     LOGE("FATAL: abort() called from %p", __builtin_return_address(0));
+    impl_log_flush();
     sceClibAbort();
 }
 void bionic_exit(int status) {
     LOGE("exit(%d) called from %p", status, __builtin_return_address(0));
+    impl_log_close();
     sceKernelExitProcess(status);
 }
 int bionic_cxa_atexit(void (*func)(void *), void *arg, void *dso_handle) {

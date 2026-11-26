@@ -2151,7 +2151,13 @@ static jboolean my_IsInstanceOf(JNIEnv *env, jobject obj, jclass clazz) {
             return JNI_TRUE;
         }
     }
-    LOGI("[JNI] IsInstanceOf(obj=%p, class=\"%s\") -> FALSE", obj, cname);
+    // KeyEvent/MotionEvent cross-checks happen twice per input event; never log on hot path (L2).
+    if (!input_vita_is_key_event(obj) && !input_vita_is_motion_event(obj)) {
+        static int unk_inst_logs = 0;
+        if (++unk_inst_logs <= 3) {
+            LOGI("[JNI] IsInstanceOf(obj=%p, class=\"%s\") -> FALSE", obj, cname);
+        }
+    }
     return JNI_FALSE;
 }
 
