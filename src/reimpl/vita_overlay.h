@@ -39,6 +39,7 @@ typedef struct {
 
 // Compile tiny built-in 2D color shader (must be called once right after vitaGL init)
 void vita_overlay_init(void);
+void vita_overlay_set_viewport(int w, int h);
 
 // Full-screen boot / loading progress screen (clears screen + draws progress + swaps)
 void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, const char *detail_line,

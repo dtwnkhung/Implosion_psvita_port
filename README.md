@@ -88,6 +88,7 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
    - Optional runtime tuning file `ux0:data/implosion/config.ini` (all keys optional):
      ```ini
      show_fps=0       # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
+     render_scale=75  # 100 = 960x544 native, 75 = 720x408 Vita HW scaler (default, -44% pixels), 67 = 640x368
      fps_cap=0        # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
      max_tex_dim=512  # 256..1024 max texture dimension (set 256 to reduce SGX543 bandwidth/VRAM)
      video_enabled=1  # 0 to force static menu fallback instead of SceAvPlayer

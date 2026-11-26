@@ -143,8 +143,10 @@ void input_vita_init(void) {
         g_touch_max_x = (float)(info.maxAaX - info.minAaX);
         g_touch_max_y = (float)(info.maxAaY - info.minAaY);
     }
-    LOGI("[INPUT] PS Vita input initialized (ctrl ANALOG_WIDE, front touch %.0fx%.0f -> 960x544)",
-         g_touch_max_x, g_touch_max_y);
+    int disp_w = egl_shim_get_display_width();
+    int disp_h = egl_shim_get_display_height();
+    LOGI("[INPUT] PS Vita input initialized (ctrl ANALOG_WIDE, front touch %.0fx%.0f -> %dx%d)",
+         g_touch_max_x, g_touch_max_y, disp_w, disp_h);
 }
 
 static int64_t now_ms(void) {
@@ -312,10 +314,12 @@ void input_vita_poll_and_inject(jobject unity_player) {
         TouchPointer cur[MAX_POINTERS];
         int cur_cnt = (int)td.reportNum;
         if (cur_cnt > MAX_POINTERS) cur_cnt = MAX_POINTERS;
+        float dw = (float)egl_shim_get_display_width();
+        float dh = (float)egl_shim_get_display_height();
         for (int i = 0; i < cur_cnt; i++) {
             cur[i].id = td.report[i].id;
-            cur[i].x = ((float)td.report[i].x / g_touch_max_x) * 960.0f;
-            cur[i].y = ((float)td.report[i].y / g_touch_max_y) * 544.0f;
+            cur[i].x = ((float)td.report[i].x / g_touch_max_x) * dw;
+            cur[i].y = ((float)td.report[i].y / g_touch_max_y) * dh;
             cur[i].pressure = 1.0f;
         }
 

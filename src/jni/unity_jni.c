@@ -1,4 +1,5 @@
 #include "jni/unity_jni.h"
+#include "reimpl/egl_shim.h"
 #include "reimpl/fmod_vita.h"
 #include "reimpl/input_vita.h"
 #include "reimpl/prefs_store.h"
@@ -876,8 +877,8 @@ static jint m_vid_getSeekPercent(jmethodID id, va_list args) { (void)id; (void)a
 
 static jint m_ret0_int(jmethodID id, va_list args) { (void)id; (void)args; return 0; }
 static jint m_ret1_int(jmethodID id, va_list args) { (void)id; (void)args; return 1; }
-static jint m_getWidth(jmethodID id, va_list args) { (void)id; (void)args; return 960; }
-static jint m_getHeight(jmethodID id, va_list args) { (void)id; (void)args; return 544; }
+static jint m_getWidth(jmethodID id, va_list args) { (void)id; (void)args; return egl_shim_get_display_width(); }
+static jint m_getHeight(jmethodID id, va_list args) { (void)id; (void)args; return egl_shim_get_display_height(); }
 static jint m_getRotation(jmethodID id, va_list args) { (void)id; (void)args; return 1; } // ROTATION_90 (landscape)
 static jfloat m_getRefreshRate(jmethodID id, va_list args) { (void)id; (void)args; return 60.0f; }
 static jfloat m_getDensity(jmethodID id, va_list args) { (void)id; (void)args; return 1.0f; }
@@ -2357,6 +2358,12 @@ void unity_jni_init(void) {
     iface->GetFieldID = my_GetFieldID;
     orig_GetStaticFieldID = iface->GetStaticFieldID;
     iface->GetStaticFieldID = my_GetStaticFieldID;
+
+    // Sync DisplayMetrics dimensions with active render_scale resolution
+    for (size_t i = 0; i < sizeof(fieldsInt) / sizeof(fieldsInt[0]); i++) {
+        if (fieldsInt[i].id == FID_widthPixels)  fieldsInt[i].value = egl_shim_get_display_width();
+        if (fieldsInt[i].id == FID_heightPixels) fieldsInt[i].value = egl_shim_get_display_height();
+    }
 
     // Populate runtime jstring/jobject fields
     set_obj_field(FID_MODEL, make_jstr("PSVita"));

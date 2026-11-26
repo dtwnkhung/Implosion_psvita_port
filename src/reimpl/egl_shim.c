@@ -27,8 +27,31 @@ static volatile int g_show_perf_hud   = 0;
 static int          g_cfg_fps_cap     = 0;   // 0 = unlocked/60 vsync, 30 = 30fps cap
 static GLsizei      g_cfg_max_tex_dim = 512; // 256..1024
 static int          g_cfg_video_en    = 1;
+static int          g_cfg_render_scale = 75; // 100 = 960x544, 75 = 720x408 (default, Vita HW scaler), 67 = 640x368
+static int          g_disp_w          = 720;
+static int          g_disp_h          = 408;
+
+static void apply_render_scale_dims(int req_scale) {
+    // Real PS Vita sceDisplaySetFrameBuf natively hardware-scales ONLY exact Vita display modes:
+    // 960x544 (100%), 720x408 (75%, pitch 768, exact 16:9), 640x368 (67%, pitch 640).
+    // Passing arbitrary sizes like 816x462 fails sceDisplaySetFrameBuf on real hardware.
+    if (req_scale >= 90) {
+        g_cfg_render_scale = 100;
+        g_disp_w = 960;
+        g_disp_h = 544;
+    } else if (req_scale >= 70) {
+        g_cfg_render_scale = 75;
+        g_disp_w = 720;
+        g_disp_h = 408;
+    } else {
+        g_cfg_render_scale = 67;
+        g_disp_w = 640;
+        g_disp_h = 368;
+    }
+}
 
 static void load_runtime_config(void) {
+    apply_render_scale_dims(g_cfg_render_scale);
     SceUID fd = sceIoOpen(DATA_PATH "config.ini", SCE_O_RDONLY, 0);
     if (fd < 0) return;
     char buf[1024];
@@ -36,6 +59,7 @@ static void load_runtime_config(void) {
     sceIoClose(fd);
     if (n <= 0) return;
     buf[n] = '\0';
+    int req_scale = g_cfg_render_scale;
     char *line = buf;
     while (line && *line) {
         char *nl = strchr(line, '\n');
@@ -51,12 +75,17 @@ static void load_runtime_config(void) {
                 else if (strncmp(line, "max_tex_dim", 11) == 0) {
                     if (v >= 256 && v <= 1024) g_cfg_max_tex_dim = (GLsizei)v;
                 } else if (strncmp(line, "video_enabled", 13) == 0) g_cfg_video_en = (v != 0);
+                else if (strncmp(line, "render_scale", 12) == 0) {
+                    if (v >= 50 && v <= 100) req_scale = v;
+                }
             }
         }
         line = nl;
     }
-    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d video_enabled=%d",
-         g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, g_cfg_video_en);
+    apply_render_scale_dims(req_scale);
+    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d)",
+         g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, g_cfg_video_en,
+         g_cfg_render_scale, req_scale, g_disp_w, g_disp_h);
 }
 
 void egl_shim_toggle_perf_hud(void) {
@@ -68,6 +97,16 @@ int egl_shim_video_enabled(void) {
     return g_cfg_video_en;
 }
 
+int egl_shim_get_display_width(void) {
+    return g_disp_w;
+}
+
+int egl_shim_get_display_height(void) {
+    return g_disp_h;
+}
+
+static GLsizei g_st_vp_w, g_st_vp_h, g_st_sc_w, g_st_sc_h;
+
 void egl_shim_ensure_vgl_init(void) {
     if (g_vgl_inited) return;
     g_vgl_inited = 1;
@@ -76,20 +115,26 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
     load_runtime_config();
-    LOGI("Initializing vitaGL (960x544, ram=36MB, cdram=80MB, phycont=16MB, circular=8MB, SINGLE_THREADED_GC, shader_cache enabled)...");
+    g_st_vp_w = g_disp_w;
+    g_st_vp_h = g_disp_h;
+    g_st_sc_w = g_disp_w;
+    g_st_sc_h = g_disp_h;
+    LOGI("Initializing vitaGL (%dx%d scale=%d%%, ram=36MB, cdram=80MB, phycont=16MB, circular=8MB, SINGLE_THREADED_GC, NO_DEBUG, shader_cache enabled)...",
+         g_disp_w, g_disp_h, g_cfg_render_scale);
     vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
     vglSetShaderCachePath("ux0:data/implosion/shader_cache");
     vglSetCircularPoolSize(8 * 1024 * 1024);
     vglInitWithCustomSizes(
         0x100000,           // legacy pool 1 MB (GLES3 shaders only)
-        960, 544,
+        g_disp_w, g_disp_h,
         36 * 1024 * 1024,   // RAM pool (+16 MB from 47 MB free OS LPDDR to prevent L3 GC exhaustion at boss)
         80 * 1024 * 1024,   // CDRAM pool (+16 MB from 32 MB free OS CDRAM; leaves ~16 MB for OS + SceAvPlayer)
         16 * 1024 * 1024,   // phycont pool
         0,
         SCE_GXM_MULTISAMPLE_NONE
     );
-    LOGI("vitaGL initialized: renderer=\"%s\"", (const char *)glGetString(GL_RENDERER));
+    LOGI("vitaGL initialized: renderer=\"%s\" (%dx%d)", (const char *)glGetString(GL_RENDERER), g_disp_w, g_disp_h);
+    vita_overlay_set_viewport(g_disp_w, g_disp_h);
     vita_overlay_init();
     vita_overlay_draw_boot_screen(0.04f, "INITIALIZING GRAPHICS", "VITAGL + SHADER CACHE", NULL);
 }
@@ -514,6 +559,8 @@ static GLuint g_bound_copy_read_buf = 0;
 static GLuint g_bound_copy_write_buf = 0;
 static GLuint g_bound_vao = 0;
 static uint32_t g_attrib_en_mask = 0;
+static uint32_t g_attrib_zero_vbo_mask = 0xFFFFu; // bit a == 1 iff g_attrib_vbo[a] == 0 (O(1) all_vbo check)
+static uint32_t g_attrib_rebased_dirty = 0;       // bit a == 1 iff attrib a holds rebased offset (lazy restore)
 static GLuint g_attrib_vbo[MAX_TRACKED_ATTRIBS];
 static GLint g_attrib_size[MAX_TRACKED_ATTRIBS];
 static GLenum g_attrib_type[MAX_TRACKED_ATTRIBS];
@@ -526,10 +573,11 @@ static uint32_t g_rebase_cache_hits = 0;
 static uint32_t g_rebase_cache_misses = 0;
 static uint32_t g_rebase_dyn_skips = 0;
 
-// Static EBO rebase cache (eliminates per-frame CPU index scans & circular-pool uploads on Cortex-A9)
-#define EBO_GEN_SLOTS        512
-#define REBASE_CACHE_SLOTS   256
-#define REBASE_EBO_BUDGET_B  (2u * 1024u * 1024u)
+// Static EBO rebase cache (eliminates per-frame CPU index scans & circular-pool uploads on Cortex-A9;
+// 512 slots / 1024 EBOs / 4 MB budget eliminates boss-room thrashing seen in hw_run_2)
+#define EBO_GEN_SLOTS        1024
+#define REBASE_CACHE_SLOTS   512
+#define REBASE_EBO_BUDGET_B  (4u * 1024u * 1024u)
 
 typedef struct {
     GLuint   ebo;
@@ -680,7 +728,11 @@ static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
             if (bufs[i] == g_bound_copy_read_buf) g_bound_copy_read_buf = 0;
             if (bufs[i] == g_bound_copy_write_buf) g_bound_copy_write_buf = 0;
             for (int a = 0; a < MAX_TRACKED_ATTRIBS; a++) {
-                if (g_attrib_vbo[a] == bufs[i]) g_attrib_vbo[a] = 0;
+                if (g_attrib_vbo[a] == bufs[i]) {
+                    g_attrib_vbo[a] = 0;
+                    g_attrib_zero_vbo_mask |= (1u << a);
+                    g_attrib_rebased_dirty &= ~(1u << a);
+                }
             }
         }
     }
@@ -1245,8 +1297,9 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         return;
     }
     // Cap large static uncompressed color 2D textures (>512px) to reduce VRAM/CDRAM pressure.
-    // Never downscale screen-sized RenderTextures (960x544) or any texture later attached to an FBO.
+    // Never downscale screen-sized RenderTextures (g_disp_w x g_disp_h) or any texture later attached to an FBO.
     if (target == GL_TEXTURE_2D && is_downscalable_color_ifmt(internalformat) &&
+        !(width == g_disp_w && height == g_disp_h) &&
         !(width == 960 && height == 544) &&
         (width > MAX_TEX_DIM_CAP || height > MAX_TEX_DIM_CAP)) {
         int shift = 1;
@@ -1491,7 +1544,10 @@ static void gl_shim_BlendFuncSeparate(GLenum srgb, GLenum drgb, GLenum sa, GLenu
     glBlendFuncSeparate(srgb, drgb, sa, da);
 }
 
+static void flush_rebased_attribs(void);
+
 static void capture_overlay_state(VitaOverlaySavedState *out) {
+    flush_rebased_attribs();
     out->program = g_st_program;
     out->draw_fbo = g_st_draw_fbo;
     out->vp_x = g_st_vp_x; out->vp_y = g_st_vp_y; out->vp_w = g_st_vp_w; out->vp_h = g_st_vp_h;
@@ -1633,7 +1689,29 @@ static GLsizei gl_type_bpe(GLenum type) {
     }
 }
 
+static void flush_rebased_attribs(void) {
+    uint32_t m = g_attrib_rebased_dirty;
+    if (!m) return;
+    g_attrib_rebased_dirty = 0;
+    GLuint cur_ab = g_bound_array_buf;
+    for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
+        if ((m & 1u) && g_attrib_size[a] > 0) {
+            if (g_attrib_vbo[a] != cur_ab) {
+                cur_ab = g_attrib_vbo[a];
+                glBindBuffer(GL_ARRAY_BUFFER, cur_ab);
+            }
+            glVertexAttribPointer((GLuint)a, g_attrib_size[a], g_attrib_type[a],
+                                  g_attrib_norm[a], g_attrib_stride[a],
+                                  (const void *)g_attrib_off[a]);
+        }
+    }
+    if (cur_ab != g_bound_array_buf) {
+        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
+    }
+}
+
 static void gl_shim_BindVertexArray(GLuint arr) {
+    if (g_bound_vao == 0 && arr != 0) flush_rebased_attribs();
     g_bound_vao = arr;
     glBindVertexArray(arr);
 }
@@ -1655,6 +1733,9 @@ static void gl_shim_DisableVertexAttribArray(GLuint index) {
 static void gl_shim_VertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean norm, GLsizei stride, const void *ptr) {
     if (g_bound_vao == 0 && index < MAX_TRACKED_ATTRIBS) {
         g_attrib_vbo[index] = g_bound_array_buf;
+        if (g_bound_array_buf == 0) g_attrib_zero_vbo_mask |= (1u << index);
+        else                        g_attrib_zero_vbo_mask &= ~(1u << index);
+        g_attrib_rebased_dirty &= ~(1u << index);
         g_attrib_size[index] = size;
         g_attrib_type[index] = type;
         g_attrib_norm[index] = norm;
@@ -1688,6 +1769,10 @@ static void draw_elements_rebased_exec(GLenum mode, GLsizei count, uint16_t imin
                                   g_attrib_norm[a], g_attrib_stride[a], (const void *)new_off);
         }
     }
+    g_attrib_rebased_dirty |= g_attrib_en_mask;
+    if (cur_ab != g_bound_array_buf) {
+        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
+    }
     if (rebased_ebo) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, rebased_ebo);
         glDrawElements(mode, count, GL_UNSIGNED_SHORT, (const void *)0);
@@ -1696,24 +1781,7 @@ static void draw_elements_rebased_exec(GLenum mode, GLsizei count, uint16_t imin
         glDrawElements(mode, count, GL_UNSIGNED_SHORT, cpu_idx);
     }
     g_rebased_draws++;
-
-    // Restore exact GL buffer & attribute bindings
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_bound_ebo);
-    m = g_attrib_en_mask;
-    for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
-        if (m & 1u) {
-            if (g_attrib_vbo[a] != cur_ab) {
-                cur_ab = g_attrib_vbo[a];
-                glBindBuffer(GL_ARRAY_BUFFER, cur_ab);
-            }
-            glVertexAttribPointer((GLuint)a, g_attrib_size[a], g_attrib_type[a],
-                                  g_attrib_norm[a], g_attrib_stride[a],
-                                  (const void *)g_attrib_off[a]);
-        }
-    }
-    if (cur_ab != g_bound_array_buf) {
-        glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
-    }
 }
 
 static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
@@ -1723,28 +1791,21 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
         EboGenRec *grec = ebo_find_or_add(g_bound_ebo);
         if (grec && grec->is_dynamic) {
             g_rebase_dyn_skips++;
+            flush_rebased_attribs();
             glDrawElements(mode, count, type, indices);
             return;
         }
-        int all_vbo = 1;
-        uint32_t mask = g_attrib_en_mask;
-        for (int a = 0; a < MAX_TRACKED_ATTRIBS && mask; a++, mask >>= 1) {
-            if ((mask & 1u) && g_attrib_vbo[a] == 0) {
-                all_vbo = 0;
-                break;
-            }
-        }
-        if (all_vbo) {
+        if ((g_attrib_en_mask & g_attrib_zero_vbo_mask) == 0) {
             uintptr_t off = (uintptr_t)indices;
             uint32_t gen = grec ? grec->gen : 1u;
             uint32_t tick = ++g_rebase_lru_tick;
 
-            // Fast lookup in static EBO rebase cache (8-way associative hash)
+            // Fast lookup in static EBO rebase cache (16-way associative hash across 512 slots)
             uint32_t h = (g_bound_ebo * 2654435761u ^ (uint32_t)(off * 40503u) ^ ((uint32_t)count * 2246822519u))
                          & (REBASE_CACHE_SLOTS - 1u);
             int lru_slot = (int)h;
             uint32_t lru_min = 0xFFFFFFFFu;
-            for (int p = 0; p < 8; p++) {
+            for (int p = 0; p < 16; p++) {
                 int s = (int)((h + (uint32_t)p) & (REBASE_CACHE_SLOTS - 1u));
                 EboRebaseRec *e = &g_rebase_cache[s];
                 if (e->valid && e->ebo == g_bound_ebo && e->gen == gen &&
@@ -1752,6 +1813,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
                     e->last_use = tick;
                     g_rebase_cache_hits++;
                     if (e->imin < 64) {
+                        flush_rebased_attribs();
                         glDrawElements(mode, count, type, indices);
                         return;
                     }
@@ -1840,11 +1902,13 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
             }
         }
     }
+    flush_rebased_attribs();
     glDrawElements(mode, count, type, indices);
 }
 
 static void gl_shim_DrawArrays(GLenum mode, GLint first, GLsizei count) {
     ++g_draw_cnt;
+    flush_rebased_attribs();
     glDrawArrays(mode, first, count);
 }
 
@@ -2084,8 +2148,8 @@ EGLBoolean egl_shim_QuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attr
     (void)dpy; (void)surface;
     if (!value) return EGL_FALSE;
     switch (attribute) {
-        case EGL_WIDTH: *value = 960; break;
-        case EGL_HEIGHT: *value = 544; break;
+        case EGL_WIDTH: *value = g_disp_w; break;
+        case EGL_HEIGHT: *value = g_disp_h; break;
         case EGL_CONFIG_ID: *value = 1; break;
         case EGL_RENDER_BUFFER: *value = EGL_BACK_BUFFER; break;
         default: *value = 0; break;
@@ -2215,16 +2279,24 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             memset(&mi, 0, sizeof(mi));
             mi.size = sizeof(mi);
             sceKernelGetFreeMemorySize(&mi);
-            struct mallinfo heap = mallinfo();
+            // Throttle mallinfo() full-heap freelist walk to once every 10s (5 windows) to avoid Cortex-A9 spikes
+            static uint32_t s_perf_win_cnt = 0;
+            static uint32_t s_cached_heap_u_mb = 0;
+            static uint32_t s_cached_heap_f_mb = 0;
+            if ((s_perf_win_cnt++ % 5u) == 0u) {
+                struct mallinfo heap = mallinfo();
+                s_cached_heap_u_mb = (uint32_t)((size_t)heap.uordblks / (1024 * 1024));
+                s_cached_heap_f_mb = (uint32_t)((size_t)heap.fordblks / (1024 * 1024));
+            }
             uint32_t lpddr_mb = (uint32_t)(mi.size_user / (1024 * 1024));
             uint32_t cdram_mb = (uint32_t)(mi.size_cdram / (1024 * 1024));
-            uint32_t heap_u_mb = (uint32_t)((size_t)heap.uordblks / (1024 * 1024));
-            uint32_t heap_f_mb = (uint32_t)((size_t)heap.fordblks / (1024 * 1024));
+            uint32_t heap_u_mb = s_cached_heap_u_mb;
+            uint32_t heap_f_mb = s_cached_heap_f_mb;
             uint32_t vgl_ram_mb  = (uint32_t)(vglMemFree(VGL_MEM_RAM) / (1024 * 1024));
             uint32_t vgl_vram_mb = (uint32_t)(vglMemFree(VGL_MEM_VRAM) / (1024 * 1024));
 
-            LOGI("[PERF] swap=%u fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u sys_lpddr=%uMB sys_cdram=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved)",
-                 idx, fps, avg_ms, max_ms, drw_pf,
+            LOGI("[PERF] swap=%u res=%dx%d fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u sys_lpddr=%uMB sys_cdram=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved)",
+                 idx, g_disp_w, g_disp_h, fps, avg_ms, max_ms, drw_pf,
                  dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm,
                  lpddr_mb, cdram_mb, vgl_ram_mb, vgl_vram_mb, heap_u_mb, heap_f_mb,
                  g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL));

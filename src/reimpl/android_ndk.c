@@ -1,4 +1,5 @@
 #include "reimpl/android_ndk.h"
+#include "reimpl/egl_shim.h"
 #include "reimpl/logger.h"
 
 #include <stddef.h>
@@ -10,7 +11,7 @@ typedef struct {
     int refcount;
 } fake_native_window;
 
-static fake_native_window g_main_window = { 960, 544, 1, 1 };
+static fake_native_window g_main_window = { 0, 0, 1, 1 };
 static int g_fake_looper = 0x1000;
 static int g_fake_sensor_mgr = 0x2000;
 static int g_fake_sensor_queue = 0x2001;
@@ -18,8 +19,16 @@ static int g_fake_sensor_queue = 0x2001;
 void *ndk_ALooper_forThread(void) { return &g_fake_looper; }
 void *ndk_ALooper_prepare(int opts) { (void)opts; return &g_fake_looper; }
 
+static void ensure_window_dims(void) {
+    if (g_main_window.width <= 0 || g_main_window.height <= 0) {
+        g_main_window.width = egl_shim_get_display_width();
+        g_main_window.height = egl_shim_get_display_height();
+    }
+}
+
 void *ndk_ANativeWindow_fromSurface(void *env, void *surface) {
     (void)env; (void)surface;
+    ensure_window_dims();
     LOGI("ANativeWindow_fromSurface -> %p (%dx%d)", &g_main_window, g_main_window.width, g_main_window.height);
     g_main_window.refcount++;
     return &g_main_window;
@@ -31,10 +40,12 @@ void ndk_ANativeWindow_release(void *window) {
     if (window && ((fake_native_window *)window)->refcount > 1) ((fake_native_window *)window)->refcount--;
 }
 int32_t ndk_ANativeWindow_getWidth(void *window) {
-    return window ? ((fake_native_window *)window)->width : 960;
+    ensure_window_dims();
+    return window ? ((fake_native_window *)window)->width : egl_shim_get_display_width();
 }
 int32_t ndk_ANativeWindow_getHeight(void *window) {
-    return window ? ((fake_native_window *)window)->height : 544;
+    ensure_window_dims();
+    return window ? ((fake_native_window *)window)->height : egl_shim_get_display_height();
 }
 int32_t ndk_ANativeWindow_setBuffersGeometry(void *window, int32_t width, int32_t height, int32_t format) {
     if (window) {

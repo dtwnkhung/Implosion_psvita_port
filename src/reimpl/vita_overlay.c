@@ -21,6 +21,8 @@ static GLuint  g_ovl_vbo  = 0;
 static GLint   g_loc_pos  = 0;
 static GLint   g_loc_col  = 1;
 static int     g_ovl_ready = 0;
+static GLsizei g_ovl_vp_w  = 960;
+static GLsizei g_ovl_vp_h  = 544;
 
 // Compact 5x7 uppercase bitmap font (ASCII 32..95, 5 columns per char, bit 0 = top row)
 static const uint8_t g_font5x7[64][5] = {
@@ -105,6 +107,13 @@ static const char *k_ovl_fs =
     "void main() {\n"
     "    gl_FragColor = v_col;\n"
     "}\n";
+
+void vita_overlay_set_viewport(int w, int h) {
+    if (w > 0 && h > 0) {
+        g_ovl_vp_w = (GLsizei)w;
+        g_ovl_vp_h = (GLsizei)h;
+    }
+}
 
 void vita_overlay_init(void) {
     if (g_ovl_ready) return;
@@ -228,7 +237,7 @@ static void ovl_flush(const VitaOverlaySavedState *saved, int clear_first) {
         glClear(GL_COLOR_BUFFER_BIT);
     }
     // Set viewport AFTER glClear (so scene_reset has started the GXM scene and set is_rendering_display=GL_TRUE)
-    glViewport(0, 0, (GLsizei)OVL_SCREEN_W, (GLsizei)OVL_SCREEN_H);
+    glViewport(0, 0, g_ovl_vp_w, g_ovl_vp_h);
 
     glUseProgram(g_ovl_prog);
     if (saved) {

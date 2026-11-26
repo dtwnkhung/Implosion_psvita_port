@@ -1,6 +1,7 @@
 #ifdef IMPL_TEST_HARNESS
 
 #include "reimpl/test_harness.h"
+#include "reimpl/egl_shim.h"
 #include "reimpl/logger.h"
 
 #include <ctype.h>
@@ -253,8 +254,8 @@ void test_harness_apply_touch(SceTouchData *td, float max_x, float max_y) {
 }
 
 static void dump_framebuffer_ppm(const char *name, uint32_t swap_idx) {
-    const int W = 960;
-    const int H = 544;
+    const int W = egl_shim_get_display_width();
+    const int H = egl_shim_get_display_height();
     size_t rgba_sz = (size_t)W * (size_t)H * 4;
     uint8_t *rgba = (uint8_t *)malloc(rgba_sz);
     if (!rgba) {
@@ -302,7 +303,7 @@ static void dump_framebuffer_ppm(const char *name, uint32_t swap_idx) {
             src += 4;
             dst += 3;
         }
-        sceIoWrite(fd, row_rgb, sizeof(row_rgb));
+        sceIoWrite(fd, row_rgb, (SceSize)(W * 3));
     }
     sceIoClose(fd);
     free(rgba);
