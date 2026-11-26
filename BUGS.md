@@ -116,4 +116,5 @@
     5. **Xác nhận M7 trên máy thật từ `hw_run_4/boot.log`**: `Unknown compression = 0`, `GL_INVALID_ENUM = 0`, `IsInstanceOf = 1`, `WAIT-TIMEOUT = 0`, `FATAL = 0` (0 `psp2core`), gameplay Chapter 1 tới `mission_exit` đạt **`46,7–60,0 FPS`** ở `720×408` (tăng từ ~20 FPS, hết hẳn đứng hình boss 1 s).
 - **P2 – Load vào màn chơi rất lâu**: OPEN
 - **P3 – Không có icon/animation loading khi vào màn chơi (chỉ nền title)**: OPEN
-- **P4 – Cần xác minh callback GPG offline trên máy thật**: OPEN
+- **P4 – Cần xác minh callback GPG offline trên máy thật**: OK theo hw_run_4 (có Login Callback/Login Failed) — Claude
+- **P5 – Hạ chất lượng hiệu ứng qua hệ thống chất lượng có sẵn của game**: OPEN
