@@ -28,7 +28,8 @@ static EGLSurface g_cur_surf = (EGLSurface)0x5252;
 // Optional user config loaded from ux0:data/implosion/config.ini
 static volatile int g_show_perf_hud   = 0;
 static int          g_cfg_fps_cap     = 0;   // 0 = unlocked/60 vsync, 30 = 30fps cap
-static GLsizei      g_cfg_max_tex_dim = 512; // 256..1024
+static GLsizei      g_cfg_max_tex_dim    = 512; // 256..1024 (2D UI/HUD single-level textures)
+static GLsizei      g_cfg_max_3d_tex_dim = 256; // 128..512 (3D mipmapped textures, zero-CPU mip-skip)
 static int          g_cfg_video_en    = 1;
 static int          g_cfg_render_scale = 75; // 100 = 960x544, 75 = 720x408 (default, Vita HW scaler), 67 = 640x368
 static int          g_disp_w          = 720;
@@ -77,6 +78,8 @@ static void load_runtime_config(void) {
                 else if (strncmp(line, "fps_cap", 7) == 0) g_cfg_fps_cap = (v == 30) ? 30 : 0;
                 else if (strncmp(line, "max_tex_dim", 11) == 0) {
                     if (v >= 256 && v <= 1024) g_cfg_max_tex_dim = (GLsizei)v;
+                } else if (strncmp(line, "max_3d_tex_dim", 14) == 0) {
+                    if (v >= 128 && v <= 512) g_cfg_max_3d_tex_dim = (GLsizei)v;
                 } else if (strncmp(line, "video_enabled", 13) == 0) g_cfg_video_en = (v != 0);
                 else if (strncmp(line, "render_scale", 12) == 0) {
                     if (v >= 50 && v <= 100) req_scale = v;
@@ -86,8 +89,8 @@ static void load_runtime_config(void) {
         line = nl;
     }
     apply_render_scale_dims(req_scale);
-    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d)",
-         g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, g_cfg_video_en,
+    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d)",
+         g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, (int)g_cfg_max_3d_tex_dim, g_cfg_video_en,
          g_cfg_render_scale, req_scale, g_disp_w, g_disp_h);
 }
 
@@ -860,6 +863,52 @@ typedef struct {
 } BufRingRec;
 static BufRingRec g_buf_ring[BUF_RING_SLOTS];
 
+// M8 P6: Live GPU VRAM tracker (buffers + textures by category) for exact per-scene diagnostics
+#define VRAM_BUF_SLOTS 2048
+typedef struct {
+    GLuint   buf;
+    uint32_t bytes;
+} VramBufRec;
+static VramBufRec g_vram_bufs[VRAM_BUF_SLOTS];
+static uint64_t   g_vram_buf_bytes = 0;
+
+static void vram_buf_set(GLuint buf, uint32_t bytes) {
+    if (!buf) return;
+    uint32_t h = (buf * 2654435761u) & (VRAM_BUF_SLOTS - 1u);
+    int free_idx = -1;
+    for (int p = 0; p < 32; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (VRAM_BUF_SLOTS - 1u);
+        if (g_vram_bufs[idx].buf == buf) {
+            if (g_vram_buf_bytes >= g_vram_bufs[idx].bytes) g_vram_buf_bytes -= g_vram_bufs[idx].bytes;
+            else g_vram_buf_bytes = 0;
+            g_vram_bufs[idx].bytes = bytes;
+            g_vram_buf_bytes += bytes;
+            return;
+        }
+        if (g_vram_bufs[idx].buf == 0 && free_idx < 0) free_idx = (int)idx;
+    }
+    if (free_idx >= 0) {
+        g_vram_bufs[free_idx].buf = buf;
+        g_vram_bufs[free_idx].bytes = bytes;
+        g_vram_buf_bytes += bytes;
+    }
+}
+
+static void vram_buf_del(GLuint buf) {
+    if (!buf) return;
+    uint32_t h = (buf * 2654435761u) & (VRAM_BUF_SLOTS - 1u);
+    for (int p = 0; p < 32; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (VRAM_BUF_SLOTS - 1u);
+        if (g_vram_bufs[idx].buf == buf) {
+            if (g_vram_buf_bytes >= g_vram_bufs[idx].bytes) g_vram_buf_bytes -= g_vram_bufs[idx].bytes;
+            else g_vram_buf_bytes = 0;
+            g_vram_bufs[idx].buf = 0;
+            g_vram_bufs[idx].bytes = 0;
+            return;
+        }
+    }
+}
+
 static BufRingRec *buf_ring_find_or_add(GLuint buf) {
     if (!buf) return NULL;
     uint32_t h = (buf * 2654435761u) & (BUF_RING_SLOTS - 1u);
@@ -895,6 +944,7 @@ static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
         for (GLsizei i = 0; i < n; i++) {
             ebo_invalidate(bufs[i], 1, 0);
             buf_ring_reset(bufs[i]);
+            vram_buf_del(bufs[i]);
             if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
             if (bufs[i] == g_bound_ebo) g_bound_ebo = 0;
             if (bufs[i] == g_bound_copy_read_buf) g_bound_copy_read_buf = 0;
@@ -948,15 +998,20 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
         GLuint cb = get_copy_buf(target);
         ebo_invalidate(cb, 0, usage);
         buf_ring_reset(cb);
+        vram_buf_set(cb, (size > 0) ? (uint32_t)size : 0u);
         glBindBuffer(GL_ARRAY_BUFFER, cb);
         glBufferData(GL_ARRAY_BUFFER, size, data, usage);
         glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
         return;
     }
-    if (target == GL_ARRAY_BUFFER && g_bound_array_buf) buf_ring_reset(g_bound_array_buf);
+    if (target == GL_ARRAY_BUFFER && g_bound_array_buf) {
+        buf_ring_reset(g_bound_array_buf);
+        vram_buf_set(g_bound_array_buf, (size > 0) ? (uint32_t)size : 0u);
+    }
     if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) {
         ebo_invalidate(g_bound_ebo, 0, usage);
         buf_ring_reset(g_bound_ebo);
+        vram_buf_set(g_bound_ebo, (size > 0) ? (uint32_t)size : 0u);
     }
     glBufferData(target, size, data, usage);
 }
@@ -1116,8 +1171,125 @@ static GLenum   g_tex_swizzle[MAX_TRACKED_TEX][4];
 static uint8_t  g_tex_swizzle_inited[MAX_TRACKED_TEX];
 static uint8_t  g_tex_downscaled[MAX_TRACKED_TEX];
 static uint8_t  g_tex_mip_levels[MAX_TRACKED_TEX];
+static uint8_t  g_tex_is_rgb565[MAX_TRACKED_TEX];
+static uint8_t  g_tex_no_mips[MAX_TRACKED_TEX];
+static uint8_t  g_tex_is_depth_dummy[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_w[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_h[MAX_TRACKED_TEX];
+// M8 P6: per-texture VRAM accounting
+enum {
+    TEXK_NONE = 0,
+    TEXK_2D   = 1,
+    TEXK_DS   = 2,
+    TEXK_MIP  = 3,
+    TEXK_CUBE = 4,
+    TEXK_COMP = 5,
+    TEXK_RT   = 6,
+    TEXK_VID  = 7,
+    TEXK_MAX  = 8
+};
+static uint32_t g_tex_vram_bytes[MAX_TRACKED_TEX];
+static uint16_t g_tex_cur_w[MAX_TRACKED_TEX];
+static uint16_t g_tex_cur_h[MAX_TRACKED_TEX];
+static uint16_t g_tex_ifmt[MAX_TRACKED_TEX];
+static uint8_t  g_tex_kind[MAX_TRACKED_TEX];
+static uint8_t  g_tex_cur_lvls[MAX_TRACKED_TEX];
+static uint64_t g_vram_kind_bytes[TEXK_MAX];
+static uint32_t g_vram_kind_cnt[TEXK_MAX];
+static uint32_t g_bound_tex_cube_units[MAX_TEX_UNITS];
+#define g_bound_tex_cube (g_bound_tex_cube_units[g_active_tex_unit])
+
+static uint32_t vram_next_po2(uint32_t v) {
+    if (v <= 1u) return 1u;
+    uint32_t p = 1u;
+    while (p < v && p < 4096u) p <<= 1;
+    return p;
+}
+
+static uint32_t vram_est_tex_bytes(GLsizei w, GLsizei h, uint32_t bpp, int has_mips, int is_cube) {
+    if (w <= 0 || h <= 0) return 0;
+    uint32_t aw = ((uint32_t)w + 7u) & ~7u;
+    uint32_t sz;
+    if (has_mips) {
+        uint32_t pw = vram_next_po2((uint32_t)w);
+        uint32_t ph = vram_next_po2((uint32_t)h);
+        sz = 0;
+        while (pw > 1u && ph > 1u) {
+            sz += (pw < 8u ? 8u : pw) * ph * bpp;
+            pw >>= 1; ph >>= 1;
+        }
+        sz += (pw < 8u ? 8u : pw) * ph * bpp;
+    } else {
+        sz = aw * (uint32_t)h * bpp;
+    }
+    if (is_cube) sz *= 6u;
+    return sz;
+}
+
+static void vram_tex_set(GLuint tex, uint8_t kind, GLsizei w, GLsizei h, uint8_t lvls, GLenum ifmt, uint32_t bytes) {
+    if (tex == 0 || tex >= MAX_TRACKED_TEX) return;
+    uint8_t old_k = g_tex_kind[tex];
+    uint32_t old_b = g_tex_vram_bytes[tex];
+    if (old_k < TEXK_MAX) {
+        if (g_vram_kind_bytes[old_k] >= old_b) g_vram_kind_bytes[old_k] -= old_b;
+        else g_vram_kind_bytes[old_k] = 0;
+        if (old_k != TEXK_NONE && g_vram_kind_cnt[old_k] > 0) g_vram_kind_cnt[old_k]--;
+    }
+    g_tex_kind[tex] = kind;
+    g_tex_vram_bytes[tex] = bytes;
+    g_tex_cur_w[tex] = (w > 0 && w < 65536) ? (uint16_t)w : 0;
+    g_tex_cur_h[tex] = (h > 0 && h < 65536) ? (uint16_t)h : 0;
+    g_tex_cur_lvls[tex] = lvls;
+    g_tex_ifmt[tex] = (uint16_t)(ifmt & 0xFFFFu);
+    if (kind < TEXK_MAX) {
+        g_vram_kind_bytes[kind] += bytes;
+        if (kind != TEXK_NONE) g_vram_kind_cnt[kind]++;
+    }
+}
+
+static void vram_log_breakdown(const char *tag, uint32_t vgl_vram_mb, uint32_t vgl_ram_mb) {
+    uint64_t tex_tot = 0;
+    for (int k = 1; k < TEXK_MAX; k++) tex_tot += g_vram_kind_bytes[k];
+    LOGI("[VRAM] %s vgl_vram=%uMB vgl_ram=%uMB | tracked=%.1fMB (2d=%.1fMB/%u ds=%.1fMB/%u mip=%.1fMB/%u cube=%.1fMB/%u comp=%.1fMB/%u rt=%.1fMB/%u vid=%.1fMB/%u buf=%.1fMB)",
+         tag ? tag : "snap", vgl_vram_mb, vgl_ram_mb,
+         (double)(tex_tot + g_vram_buf_bytes) / (1024.0 * 1024.0),
+         (double)g_vram_kind_bytes[TEXK_2D]   / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_2D],
+         (double)g_vram_kind_bytes[TEXK_DS]   / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_DS],
+         (double)g_vram_kind_bytes[TEXK_MIP]  / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_MIP],
+         (double)g_vram_kind_bytes[TEXK_CUBE] / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_CUBE],
+         (double)g_vram_kind_bytes[TEXK_COMP] / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_COMP],
+         (double)g_vram_kind_bytes[TEXK_RT]   / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_RT],
+         (double)g_vram_kind_bytes[TEXK_VID]  / (1024.0 * 1024.0), g_vram_kind_cnt[TEXK_VID],
+         (double)g_vram_buf_bytes             / (1024.0 * 1024.0));
+    // Log top 8 largest live textures
+    uint32_t top_id[8] = {0};
+    uint32_t top_sz[8] = {0};
+    for (uint32_t t = 1; t < MAX_TRACKED_TEX; t++) {
+        uint32_t b = g_tex_vram_bytes[t];
+        if (b < 256u * 1024u) continue;
+        for (int j = 0; j < 8; j++) {
+            if (b > top_sz[j]) {
+                for (int s = 7; s > j; s--) { top_sz[s] = top_sz[s-1]; top_id[s] = top_id[s-1]; }
+                top_sz[j] = b; top_id[j] = t;
+                break;
+            }
+        }
+    }
+    if (top_id[0]) {
+        static const char *kn[TEXK_MAX] = {"none","2d","ds","mip","cube","comp","rt","vid"};
+        char line[512];
+        int pos = snprintf(line, sizeof(line), "[VRAM-TOP]");
+        for (int j = 0; j < 8 && top_id[j]; j++) {
+            uint32_t t = top_id[j];
+            pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " t%u(%s,%ux%u,m%u,0x%x,%uKB)",
+                            t, kn[g_tex_kind[t] < TEXK_MAX ? g_tex_kind[t] : 0],
+                            g_tex_cur_w[t], g_tex_cur_h[t], g_tex_cur_lvls[t],
+                            g_tex_ifmt[t], top_sz[j] / 1024u);
+            if (pos >= (int)sizeof(line) - 64) break;
+        }
+        LOGI("%s", line);
+    }
+}
 static uint32_t g_active_tex_unit = 0;
 static GLuint   g_bound_tex_2d_units[MAX_TEX_UNITS];
 #define g_bound_tex_2d (g_bound_tex_2d_units[g_active_tex_unit])
@@ -1550,11 +1722,142 @@ static uint8_t *downscale_rgba8_shift(const uint8_t *src, GLsizei w, GLsizei h, 
     return dst;
 }
 
+static inline uint16_t pack_rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((uint16_t)(r & 0xF8u) << 8) | ((uint16_t)(g & 0xFCu) << 3) | (uint16_t)(b >> 3));
+}
+
+static uint16_t *convert_to_rgb565(GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data, size_t *out_sz) {
+    if (out_sz) *out_sz = 0;
+    if (!data || w <= 0 || h <= 0 || type != GL_UNSIGNED_BYTE) return NULL;
+    if (fmt != GL_RGB && fmt != GL_RGBA) return NULL;
+    size_t npix = (size_t)w * (size_t)h;
+    size_t sz = npix * 2u;
+    uint16_t *dst = (uint16_t *)alloc_conv_buf(sz);
+    if (!dst) return NULL;
+    if (out_sz) *out_sz = sz;
+    const uint8_t *src = (const uint8_t *)data;
+    if (fmt == GL_RGB) {
+        for (size_t i = 0; i < npix; i++) {
+            dst[i] = pack_rgb565(src[i * 3u + 0u], src[i * 3u + 1u], src[i * 3u + 2u]);
+        }
+    } else {
+        for (size_t i = 0; i < npix; i++) {
+            dst[i] = pack_rgb565(src[i * 4u + 0u], src[i * 4u + 1u], src[i * 4u + 2u]);
+        }
+    }
+    return dst;
+}
+
+// Fast direct RGB8 -> RGB565 box-filter downscale (2 B/px output, zero division, reusable scratch)
+static uint16_t *downscale_rgb8_to_rgb565_shift(const uint8_t *src, GLsizei w, GLsizei h, int shift, GLsizei *out_w, GLsizei *out_h) {
+    GLsizei nw = w >> shift;
+    GLsizei nh = h >> shift;
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    uint16_t *dst = (uint16_t *)ensure_ds_scratch((size_t)nw * (size_t)nh * 2u);
+    if (!dst) return NULL;
+    size_t row_stride = (size_t)w * 3u;
+    if (shift == 1 && w >= 2 && h >= 2) {
+        for (GLsizei y = 0; y < nh; y++) {
+            const uint8_t *r0 = src + ((size_t)(y * 2) * row_stride);
+            const uint8_t *r1 = r0 + row_stride;
+            uint16_t *out = dst + (size_t)y * (size_t)nw;
+            for (GLsizei x = 0; x < nw; x++) {
+                const uint8_t *p0 = r0 + (size_t)x * 6u;
+                const uint8_t *p1 = r1 + (size_t)x * 6u;
+                uint8_t rr = (uint8_t)((p0[0] + p0[3] + p1[0] + p1[3] + 2u) >> 2);
+                uint8_t gg = (uint8_t)((p0[1] + p0[4] + p1[1] + p1[4] + 2u) >> 2);
+                uint8_t bb = (uint8_t)((p0[2] + p0[5] + p1[2] + p1[5] + 2u) >> 2);
+                out[x] = pack_rgb565(rr, gg, bb);
+            }
+        }
+    } else if (shift == 2 && w >= 4 && h >= 4) {
+        for (GLsizei y = 0; y < nh; y++) {
+            const uint8_t *r0 = src + ((size_t)(y * 4) * row_stride);
+            const uint8_t *r1 = r0 + row_stride;
+            const uint8_t *r2 = r1 + row_stride;
+            const uint8_t *r3 = r2 + row_stride;
+            uint16_t *out = dst + (size_t)y * (size_t)nw;
+            for (GLsizei x = 0; x < nw; x++) {
+                size_t xo = (size_t)x * 12u;
+                const uint8_t *a0 = r0 + xo, *a1 = r1 + xo, *a2 = r2 + xo, *a3 = r3 + xo;
+                uint32_t cr = a0[0]+a0[3]+a0[6]+a0[9] + a1[0]+a1[3]+a1[6]+a1[9] + a2[0]+a2[3]+a2[6]+a2[9] + a3[0]+a3[3]+a3[6]+a3[9];
+                uint32_t cg = a0[1]+a0[4]+a0[7]+a0[10]+ a1[1]+a1[4]+a1[7]+a1[10]+ a2[1]+a2[4]+a2[7]+a2[10]+ a3[1]+a3[4]+a3[7]+a3[10];
+                uint32_t cb = a0[2]+a0[5]+a0[8]+a0[11]+ a1[2]+a1[5]+a1[8]+a1[11]+ a2[2]+a2[5]+a2[8]+a2[11]+ a3[2]+a3[5]+a3[8]+a3[11];
+                out[x] = pack_rgb565((uint8_t)((cr + 8u) >> 4), (uint8_t)((cg + 8u) >> 4), (uint8_t)((cb + 8u) >> 4));
+            }
+        }
+    } else {
+        int step = 1 << shift;
+        int sh2 = shift * 2;
+        uint32_t half = 1u << (sh2 - 1);
+        for (GLsizei y = 0; y < nh; y++) {
+            GLsizei sy0 = y << shift;
+            for (GLsizei x = 0; x < nw; x++) {
+                GLsizei sx0 = x << shift;
+                uint32_t r = 0, g = 0, b = 0;
+                for (int dy = 0; dy < step; dy++) {
+                    GLsizei sy = sy0 + dy;
+                    if (sy >= h) sy = h - 1;
+                    const uint8_t *row = src + (size_t)sy * row_stride;
+                    for (int dx = 0; dx < step; dx++) {
+                        GLsizei sx = sx0 + dx;
+                        if (sx >= w) sx = w - 1;
+                        const uint8_t *px = row + (size_t)sx * 3u;
+                        r += px[0]; g += px[1]; b += px[2];
+                    }
+                }
+                dst[(size_t)y * (size_t)nw + (size_t)x] = pack_rgb565(
+                    (uint8_t)((r + half) >> sh2),
+                    (uint8_t)((g + half) >> sh2),
+                    (uint8_t)((b + half) >> sh2));
+            }
+        }
+    }
+    *out_w = nw;
+    *out_h = nh;
+    return dst;
+}
+
+static int is_depth_ifmt(GLenum f) {
+    return f == 0x1902 /* GL_DEPTH_COMPONENT */ ||
+           f == 0x81A5 /* GL_DEPTH_COMPONENT16 */ ||
+           f == 0x81A6 /* GL_DEPTH_COMPONENT24 */ ||
+           f == 0x81A7 /* GL_DEPTH_COMPONENT32 */ ||
+           f == 0x8CAC /* GL_DEPTH_COMPONENT32F */ ||
+           f == 0x88F0 /* GL_DEPTH24_STENCIL8 */ ||
+           f == 0x8CAD /* GL_DEPTH32F_STENCIL8 */;
+}
+
+static int is_rgb565_target_ifmt(GLenum f) {
+    return f == 0x8D62 /* GL_RGB565 */ ||
+           f == GL_RGB ||
+           f == 0x8051 /* GL_RGB8 */ ||
+           f == 0x8C41 /* GL_SRGB8 */;
+}
+
 static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void *data) {
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
     if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
-    // Drop sub-mips for textures whose level 0 was downscaled
-    if (target == GL_TEXTURE_2D && level > 0 && g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_downscaled[g_bound_tex_2d]) {
+    // vitaGL does not support GL_DEPTH_ATTACHMENT textures; avoid wasting 4 MB on shadowmap depth textures (P6)
+    if (target == GL_TEXTURE_2D && is_depth_ifmt((GLenum)ifmt)) {
+        if (level == 0) {
+            if (g_bound_tex_2d < MAX_TRACKED_TEX) {
+                g_tex_is_depth_dummy[g_bound_tex_2d] = 1;
+                g_tex_downscaled[g_bound_tex_2d] = 0;
+                g_tex_mip_levels[g_bound_tex_2d] = 0;
+                g_tex_is_rgb565[g_bound_tex_2d] = 0;
+                g_tex_no_mips[g_bound_tex_2d] = 1;
+            }
+            if (w > 16 || h > 16) g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 4ULL;
+            glTexImage2D(target, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            vram_tex_set(g_bound_tex_2d, TEXK_2D, 16, 16, 1, (GLenum)ifmt, vram_est_tex_bytes(16, 16, 4, 0, 0));
+        }
+        return;
+    }
+    // Drop sub-mips for textures whose level 0 was downscaled or allocated single-level
+    if (target == GL_TEXTURE_2D && level > 0 && g_bound_tex_2d < MAX_TRACKED_TEX &&
+        (g_tex_downscaled[g_bound_tex_2d] || g_tex_no_mips[g_bound_tex_2d])) {
         g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 4ULL;
         return;
     }
@@ -1570,9 +1873,10 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         }
         uint64_t t_cpu0 = sceKernelGetProcessTimeWide();
         GLsizei nw = w, nh = h;
-        uint8_t *ds = (fmt == GL_RGB)
-            ? downscale_rgb8_to_rgba8_shift((const uint8_t *)data, w, h, shift, &nw, &nh)
-            : downscale_rgba8_shift((const uint8_t *)data, w, h, shift, &nw, &nh);
+        int use_565 = (fmt == GL_RGB);
+        void *ds = use_565
+            ? (void *)downscale_rgb8_to_rgb565_shift((const uint8_t *)data, w, h, shift, &nw, &nh)
+            : (void *)downscale_rgba8_shift((const uint8_t *)data, w, h, shift, &nw, &nh);
         if (ds) {
             uint64_t t_cpu1 = sceKernelGetProcessTimeWide();
             __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
@@ -1580,15 +1884,24 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
             if (g_bound_tex_2d < MAX_TRACKED_TEX) {
                 g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
                 g_tex_mip_levels[g_bound_tex_2d] = 0;
+                g_tex_is_rgb565[g_bound_tex_2d] = (uint8_t)use_565;
+                g_tex_no_mips[g_bound_tex_2d] = 1;
+                g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
             }
             g_tex_downscaled_cnt++;
-            g_tex_bytes_saved += ((uint64_t)w * (uint64_t)h - (uint64_t)nw * (uint64_t)nh) * 4ULL;
+            uint32_t bpp = use_565 ? 2u : 4u;
+            g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 4ULL - (uint64_t)nw * (uint64_t)nh * (uint64_t)bpp;
             if (g_tex_downscaled_cnt <= 20) {
-                LOGI("[MEM-TEX] Downscaled tex=%u %dx%d -> %dx%d (fmt=0x%x, saved_total=%u KB)",
+                LOGI("[MEM-TEX] Downscaled tex=%u %dx%d -> %dx%d (fmt=0x%x%s, saved_total=%u KB)",
                      g_bound_tex_2d, (int)w, (int)h, (int)nw, (int)nh, (unsigned)fmt,
-                     (unsigned)(g_tex_bytes_saved / 1024ULL));
+                     use_565 ? "->565" : "", (unsigned)(g_tex_bytes_saved / 1024ULL));
             }
-            glTexImage2D(target, 0, GL_RGBA, nw, nh, border, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+            if (use_565) {
+                glTexImage2D(target, 0, GL_RGB, nw, nh, border, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, ds);
+            } else {
+                glTexImage2D(target, 0, GL_RGBA, nw, nh, border, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+            }
+            vram_tex_set(g_bound_tex_2d, TEXK_DS, nw, nh, 1, (GLenum)ifmt, vram_est_tex_bytes(nw, nh, bpp, 0, 0));
             uint64_t t_tex1 = sceKernelGetProcessTimeWide();
             __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
             if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
@@ -1597,16 +1910,51 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         }
     }
 
+    // Store opaque 2D GL_RGB textures as native 16-bit RGB565 (50% VRAM & texture bandwidth savings, P6)
+    if (target == GL_TEXTURE_2D && level == 0 && fmt == GL_RGB && type == GL_UNSIGNED_BYTE) {
+        if (g_bound_tex_2d < MAX_TRACKED_TEX) {
+            g_tex_downscaled[g_bound_tex_2d] = 0;
+            g_tex_mip_levels[g_bound_tex_2d] = 0;
+            g_tex_is_rgb565[g_bound_tex_2d] = 1;
+            g_tex_no_mips[g_bound_tex_2d] = 0;
+            g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
+        }
+        size_t conv_sz = 0;
+        uint16_t *c565 = data ? convert_to_rgb565(w, h, fmt, type, data, &conv_sz) : NULL;
+        glTexImage2D(target, 0, GL_RGB, w, h, border, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, c565);
+        vram_tex_set(g_bound_tex_2d, TEXK_2D, w, h, 1, (GLenum)ifmt, vram_est_tex_bytes(w, h, 2, 0, 0));
+        if (c565) {
+            release_conv_buf((uint8_t *)c565, conv_sz);
+            g_tex_bytes_saved += (uint64_t)w * (uint64_t)h * 2ULL;
+            uint64_t t_tex1 = sceKernelGetProcessTimeWide();
+            __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
+            if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
+            loadprof_tick(t_tex1, "tex565", 0);
+        }
+        return;
+    }
+
     size_t conv_sz = 0;
     uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
 
     if (target == GL_TEXTURE_2D && level == 0 && g_bound_tex_2d < MAX_TRACKED_TEX) {
         g_tex_downscaled[g_bound_tex_2d] = 0;
         g_tex_mip_levels[g_bound_tex_2d] = 0;
+        g_tex_is_rgb565[g_bound_tex_2d] = (is_rgb565_target_ifmt((GLenum)ifmt) && type == GL_UNSIGNED_SHORT_5_6_5) ? 1 : 0;
+        g_tex_no_mips[g_bound_tex_2d] = 0;
+        g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
     }
 
     if (conv) {
         glTexImage2D(target, level, GL_RGBA, w, h, border, GL_RGBA, GL_UNSIGNED_BYTE, conv);
+        if (target == GL_TEXTURE_2D) {
+            if (level == 0) vram_tex_set(g_bound_tex_2d, TEXK_2D, w, h, 1, (GLenum)ifmt, vram_est_tex_bytes(w, h, 4, 0, 0));
+            else if (g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_cur_w[g_bound_tex_2d])
+                vram_tex_set(g_bound_tex_2d, TEXK_MIP, g_tex_cur_w[g_bound_tex_2d], g_tex_cur_h[g_bound_tex_2d], (uint8_t)(level + 1), (GLenum)ifmt,
+                             vram_est_tex_bytes(g_tex_cur_w[g_bound_tex_2d], g_tex_cur_h[g_bound_tex_2d], 4, 1, 0));
+        } else if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z && level == 0) {
+            vram_tex_set(g_bound_tex_cube, TEXK_CUBE, w, h, 1, (GLenum)ifmt, vram_est_tex_bytes(w, h, 4, 0, 1));
+        }
         release_conv_buf(conv, conv_sz);
         uint64_t t_tex1 = sceKernelGetProcessTimeWide();
         __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
@@ -1614,12 +1962,25 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         loadprof_tick(t_tex1, "tex", 0);
         return;
     }
+    GLenum orig_ifmt = (GLenum)ifmt;
     if (ifmt == 0x8229 /* GL_R8 */ || ifmt == 0x822B /* GL_RG8 */ || ifmt == 0x8058 /* GL_RGBA8 */ || ifmt == 0x8051 /* GL_RGB8 */ ||
         ifmt == 0x881A /* GL_RGBA16F */ || ifmt == 0x881B /* GL_RGB16F */ || ifmt == 0x822D /* GL_R16F */ || ifmt == 0x822F /* GL_RG16F */) {
         ifmt = GL_RGBA;
         if (!data) { fmt = GL_RGBA; type = GL_UNSIGNED_BYTE; }
     }
     glTexImage2D(target, level, ifmt, w, h, border, fmt, type, data);
+    {
+        uint32_t bpp = (type == GL_UNSIGNED_SHORT_5_6_5 || type == GL_UNSIGNED_SHORT_4_4_4_4 || type == GL_UNSIGNED_SHORT_5_5_5_1) ? 2u
+                     : ((ifmt == GL_ALPHA || ifmt == GL_LUMINANCE || ifmt == GL_RED) ? 1u : 4u);
+        if (target == GL_TEXTURE_2D) {
+            if (level == 0) vram_tex_set(g_bound_tex_2d, TEXK_2D, w, h, 1, orig_ifmt, vram_est_tex_bytes(w, h, bpp, 0, 0));
+            else if (g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_cur_w[g_bound_tex_2d])
+                vram_tex_set(g_bound_tex_2d, TEXK_MIP, g_tex_cur_w[g_bound_tex_2d], g_tex_cur_h[g_bound_tex_2d], (uint8_t)(level + 1), orig_ifmt,
+                             vram_est_tex_bytes(g_tex_cur_w[g_bound_tex_2d], g_tex_cur_h[g_bound_tex_2d], bpp, 1, 0));
+        } else if (target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z && level == 0) {
+            vram_tex_set(g_bound_tex_cube, TEXK_CUBE, w, h, 1, orig_ifmt, vram_est_tex_bytes(w, h, bpp, 0, 1));
+        }
+    }
     if (data) {
         uint64_t t_tex1 = sceKernelGetProcessTimeWide();
         __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
@@ -1666,29 +2027,69 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         if (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) {
             g_tex_downscaled[g_bound_tex_2d] = 0;
             g_tex_mip_levels[g_bound_tex_2d] = 0;
+            g_tex_is_rgb565[g_bound_tex_2d] = 0;
+            g_tex_no_mips[g_bound_tex_2d] = 0;
+            g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
         }
         return;
     }
+    // Depth textures (shadow maps) cannot be attached in vitaGL (GL_DEPTH_ATTACHMENT ignored);
+    // allocate a 16x16 dummy (1 KB instead of 4096 KB per 1024x1024 shadow map, P6).
+    if (target == GL_TEXTURE_2D && is_depth_ifmt(internalformat)) {
+        if (g_bound_tex_2d < MAX_TRACKED_TEX) {
+            g_tex_downscaled[g_bound_tex_2d] = 0;
+            g_tex_mip_levels[g_bound_tex_2d] = 0;
+            g_tex_is_rgb565[g_bound_tex_2d] = 0;
+            g_tex_no_mips[g_bound_tex_2d] = 1;
+            g_tex_is_depth_dummy[g_bound_tex_2d] = 1;
+        }
+        if (width > 16 || height > 16) g_tex_bytes_saved += (uint64_t)width * (uint64_t)height * 4ULL;
+        glTexImage2D(target, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        vram_tex_set(g_bound_tex_2d, TEXK_2D, 16, 16, 1, internalformat, vram_est_tex_bytes(16, 16, 4, 0, 0));
+        return;
+    }
+
+    int use_565 = is_rgb565_target_ifmt(internalformat);
     GLenum fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
+    uint32_t bpp = 4u;
+    if (use_565) {
+        fmt = GL_RGB;
+        type = GL_UNSIGNED_SHORT_5_6_5;
+        bpp = 2u;
+    } else if (internalformat == 0x8056 /* GL_RGBA4 */) {
+        fmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_4_4_4_4;
+        bpp = 2u;
+    } else if (internalformat == 0x8057 /* GL_RGB5_A1 */) {
+        fmt = GL_RGBA;
+        type = GL_UNSIGNED_SHORT_5_5_5_1;
+        bpp = 2u;
+    }
+
     if (target == GL_TEXTURE_CUBE_MAP) {
+        // vitaGL only allocates level 0 for cubemaps anyway; skip wasted mip loops
         for (int face = 0; face < 6; face++) {
-            GLsizei w = width, h = height;
-            for (GLsizei lvl = 0; lvl < levels; lvl++) {
-                glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
-                if (w > 1) w >>= 1;
-                if (h > 1) h >>= 1;
-            }
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, (GLint)fmt, width, height, 0, fmt, type, NULL);
         }
+        vram_tex_set(g_bound_tex_cube, TEXK_CUBE, width, height, 1,
+                     internalformat, vram_est_tex_bytes(width, height, bpp, 0, 1));
         return;
     }
-    // Cap large static uncompressed color 2D textures (>512px) to reduce VRAM/CDRAM pressure.
-    // Never downscale screen-sized RenderTextures (g_disp_w x g_disp_h) or any texture later attached to an FBO.
+
+    // M8 P6 VRAM policy:
+    // - 2D UI/HUD/sprite textures (levels == 1): cap at max_tex_dim (512)
+    // - 3D world/character mipmapped textures (levels > 1): cap at max_3d_tex_dim (256) using
+    //   Unity's own pre-filtered mip level == shift (zero CPU resampling!) and drop sub-mips
+    //   (eliminates +33..100% PO2 mip-chain VRAM & ~1200 wasted NULL sceGxmTransferDownscale calls).
+    // - Never downscale screen-sized RenderTextures (g_disp_w x g_disp_h); any FBO attachment is
+    //   also restored to full size in gl_shim_FramebufferTexture2D.
+    GLsizei dim_cap = (levels > 1) ? g_cfg_max_3d_tex_dim : MAX_TEX_DIM_CAP;
     if (target == GL_TEXTURE_2D && is_downscalable_color_ifmt(internalformat) &&
         !(width == g_disp_w && height == g_disp_h) &&
         !(width == 960 && height == 544) &&
-        (width > MAX_TEX_DIM_CAP || height > MAX_TEX_DIM_CAP)) {
+        (width > dim_cap || height > dim_cap)) {
         int shift = 1;
-        while (((width >> shift) > MAX_TEX_DIM_CAP || (height >> shift) > MAX_TEX_DIM_CAP) && shift < 3) {
+        while (((width >> shift) > dim_cap || (height >> shift) > dim_cap) && shift < 3) {
             shift++;
         }
         GLsizei nw = width >> shift; if (nw < 1) nw = 1;
@@ -1696,6 +2097,9 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         if (g_bound_tex_2d < MAX_TRACKED_TEX) {
             g_tex_downscaled[g_bound_tex_2d] = (uint8_t)shift;
             g_tex_mip_levels[g_bound_tex_2d] = (uint8_t)(levels > 255 ? 255 : levels);
+            g_tex_is_rgb565[g_bound_tex_2d] = (uint8_t)use_565;
+            g_tex_no_mips[g_bound_tex_2d] = 1;
+            g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
             g_tex_orig_w[g_bound_tex_2d] = (uint16_t)width;
             g_tex_orig_h[g_bound_tex_2d] = (uint16_t)height;
         }
@@ -1703,27 +2107,42 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
             __atomic_add_fetch(&g_lp_tex_mip_cand, 1u, __ATOMIC_RELAXED);
         }
         g_tex_downscaled_cnt++;
-        // Account for full mip chain savings vs single downscaled level 0
         uint64_t orig_bytes = (uint64_t)width * (uint64_t)height * 4ULL * (levels > 1 ? 4ULL : 3ULL) / 3ULL;
-        uint64_t new_bytes  = (uint64_t)nw * (uint64_t)nh * 4ULL;
+        uint64_t new_bytes  = (uint64_t)nw * (uint64_t)nh * (uint64_t)bpp;
         if (orig_bytes > new_bytes) g_tex_bytes_saved += (orig_bytes - new_bytes);
         if (g_tex_downscaled_cnt <= 24) {
-            LOGI("[MEM-TEX] TexStorage2D downscaled tex=%u %dx%d (lvls=%d ifmt=0x%x) -> %dx%d (saved_total=%u KB)",
+            LOGI("[MEM-TEX] TexStorage2D downscaled tex=%u %dx%d (lvls=%d ifmt=0x%x%s) -> %dx%d (saved_total=%u KB)",
                  g_bound_tex_2d, (int)width, (int)height, (int)levels, (unsigned)internalformat,
-                 (int)nw, (int)nh, (unsigned)(g_tex_bytes_saved / 1024ULL));
+                 use_565 ? "->565" : "", (int)nw, (int)nh, (unsigned)(g_tex_bytes_saved / 1024ULL));
         }
         glTexImage2D(target, 0, (GLint)fmt, nw, nh, 0, fmt, type, NULL);
+        if (levels > 1) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        }
+        vram_tex_set(g_bound_tex_2d, TEXK_DS, nw, nh, 1, internalformat, vram_est_tex_bytes(nw, nh, bpp, 0, 0));
         return;
     }
+
+    // Single-level allocation for all 2D textures (avoids PO2 mip-chain inflation & NULL downscale loops)
     if (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) {
         g_tex_downscaled[g_bound_tex_2d] = 0;
         g_tex_mip_levels[g_bound_tex_2d] = 0;
+        g_tex_is_rgb565[g_bound_tex_2d] = (uint8_t)use_565;
+        g_tex_no_mips[g_bound_tex_2d] = (levels > 1) ? 1 : 0;
+        g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
     }
-    GLsizei w = width, h = height;
-    for (GLsizei lvl = 0; lvl < levels; lvl++) {
-        glTexImage2D(target, lvl, (GLint)fmt, w, h, 0, fmt, type, NULL);
-        if (w > 1) w >>= 1;
-        if (h > 1) h >>= 1;
+    if (levels > 1 || bpp < 4u) {
+        uint64_t orig_bytes = (uint64_t)width * (uint64_t)height * 4ULL * (levels > 1 ? 4ULL : 3ULL) / 3ULL;
+        uint64_t new_bytes  = (uint64_t)width * (uint64_t)height * (uint64_t)bpp;
+        if (orig_bytes > new_bytes) g_tex_bytes_saved += (orig_bytes - new_bytes);
+    }
+    glTexImage2D(target, 0, (GLint)fmt, width, height, 0, fmt, type, NULL);
+    if (target == GL_TEXTURE_2D && levels > 1) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
+    if (target == GL_TEXTURE_2D) {
+        vram_tex_set(g_bound_tex_2d, TEXK_2D, width, height, 1, internalformat,
+                     vram_est_tex_bytes(width, height, bpp, 0, 0));
     }
 }
 
@@ -1738,6 +2157,26 @@ static void gl_shim_CompressedTexImage2D(GLenum target, GLint level, GLenum inte
              g_comp_tex_cnt, (unsigned)internalformat, (unsigned)mfmt, (int)width, (int)height, (int)level, (int)imageSize);
     }
     glCompressedTexImage2D(target, level, mfmt, width, height, border, imageSize, data);
+    if (target == GL_TEXTURE_2D) {
+        uint32_t est;
+        if (mfmt == 0x9278 /* GL_COMPRESSED_RGBA8_ETC2_EAC -> decoded to RGBA8 in vitaGL */) {
+            est = vram_est_tex_bytes(width, height, 4, level > 0, 0);
+        } else {
+            uint32_t pw = vram_next_po2((uint32_t)(width > 0 ? width : 1));
+            uint32_t ph = vram_next_po2((uint32_t)(height > 0 ? height : 1));
+            est = ((pw + 3u) / 4u) * ((ph + 3u) / 4u) * 8u;
+            if (level > 0) est = (est * 4u) / 3u;
+        }
+        if (level == 0) {
+            vram_tex_set(g_bound_tex_2d, TEXK_COMP, width, height, 1, mfmt, est);
+        } else if (g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_cur_w[g_bound_tex_2d]) {
+            uint32_t w0 = g_tex_cur_w[g_bound_tex_2d], h0 = g_tex_cur_h[g_bound_tex_2d];
+            uint32_t est_m = (mfmt == 0x9278)
+                ? vram_est_tex_bytes((GLsizei)w0, (GLsizei)h0, 4, 1, 0)
+                : ((((vram_next_po2(w0) + 3u) / 4u) * ((vram_next_po2(h0) + 3u) / 4u) * 8u * 4u) / 3u);
+            vram_tex_set(g_bound_tex_2d, TEXK_COMP, (GLsizei)w0, (GLsizei)h0, (uint8_t)(level + 1), mfmt, est_m);
+        }
+    }
     if (data) {
         uint64_t t_tex1 = sceKernelGetProcessTimeWide();
         __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
@@ -1755,20 +2194,36 @@ static void gl_shim_CompressedTexSubImage2D(GLenum target, GLint level, GLint xo
 static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
     if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
-    uint8_t shift = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) ? g_tex_downscaled[g_bound_tex_2d] : 0;
-    uint8_t lvls  = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX) ? g_tex_mip_levels[g_bound_tex_2d] : 0;
+    int is_2d_tracked = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX);
+    if (is_2d_tracked && g_tex_is_depth_dummy[g_bound_tex_2d]) return;
+    uint8_t shift   = is_2d_tracked ? g_tex_downscaled[g_bound_tex_2d] : 0;
+    uint8_t lvls    = is_2d_tracked ? g_tex_mip_levels[g_bound_tex_2d] : 0;
+    uint8_t use_565 = is_2d_tracked ? g_tex_is_rgb565[g_bound_tex_2d]  : 0;
+    uint8_t no_mips = is_2d_tracked ? g_tex_no_mips[g_bound_tex_2d]    : 0;
     size_t conv_sz = 0;
     if (shift > 0) {
-        // M8 P2 mip-skip: when TexStorage2D declared a mip chain with levels > shift, Unity uploads
+        // M8 P2/P6 mip-skip: when TexStorage2D declared a mip chain with levels > shift, Unity uploads
         // pre-filtered mip level == shift right after mip 0 -> skip mip 0 CPU resampling completely!
         if (lvls > shift) {
             if (level != (GLint)shift) return;
-            uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
-            const void *src_ptr = conv ? (const void *)conv : data;
-            GLenum ufmt  = conv ? GL_RGBA : fmt;
-            GLenum utype = conv ? GL_UNSIGNED_BYTE : type;
-            glTexSubImage2D(target, 0, xo, yo, w, h, ufmt, utype, src_ptr);
-            release_conv_buf(conv, conv_sz);
+            if (use_565) {
+                if (fmt == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) {
+                    glTexSubImage2D(target, 0, xo, yo, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, data);
+                } else {
+                    uint16_t *c565 = convert_to_rgb565(w, h, fmt, type, data, &conv_sz);
+                    if (c565) {
+                        glTexSubImage2D(target, 0, xo, yo, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, c565);
+                        release_conv_buf((uint8_t *)c565, conv_sz);
+                    }
+                }
+            } else {
+                uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
+                const void *src_ptr = conv ? (const void *)conv : data;
+                GLenum ufmt  = conv ? GL_RGBA : fmt;
+                GLenum utype = conv ? GL_UNSIGNED_BYTE : type;
+                glTexSubImage2D(target, 0, xo, yo, w, h, ufmt, utype, src_ptr);
+                release_conv_buf(conv, conv_sz);
+            }
             uint64_t t_tex1 = sceKernelGetProcessTimeWide();
             __atomic_add_fetch(&g_lp_tex_mip_sk, 1u, __ATOMIC_RELAXED);
             __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
@@ -1780,17 +2235,32 @@ static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo
         uint64_t t_cpu0 = sceKernelGetProcessTimeWide();
         if (fmt == GL_RGB && type == GL_UNSIGNED_BYTE && data) {
             GLsizei nw = w, nh = h;
-            uint8_t *ds = downscale_rgb8_to_rgba8_shift((const uint8_t *)data, w, h, shift, &nw, &nh);
-            uint64_t t_cpu1 = sceKernelGetProcessTimeWide();
-            if (ds) {
-                __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
-                if (t_cpu1 > t_cpu0) __atomic_add_fetch(&g_lp_tex_ds_cpu_us, (t_cpu1 - t_cpu0), __ATOMIC_RELAXED);
-                glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
-                uint64_t t_tex1 = sceKernelGetProcessTimeWide();
-                __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
-                if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
-                loadprof_tick(t_tex1, "subds", 0);
-                return;
+            if (use_565) {
+                uint16_t *ds = downscale_rgb8_to_rgb565_shift((const uint8_t *)data, w, h, shift, &nw, &nh);
+                uint64_t t_cpu1 = sceKernelGetProcessTimeWide();
+                if (ds) {
+                    __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
+                    if (t_cpu1 > t_cpu0) __atomic_add_fetch(&g_lp_tex_ds_cpu_us, (t_cpu1 - t_cpu0), __ATOMIC_RELAXED);
+                    glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, ds);
+                    uint64_t t_tex1 = sceKernelGetProcessTimeWide();
+                    __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
+                    if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
+                    loadprof_tick(t_tex1, "subds565", 0);
+                    return;
+                }
+            } else {
+                uint8_t *ds = downscale_rgb8_to_rgba8_shift((const uint8_t *)data, w, h, shift, &nw, &nh);
+                uint64_t t_cpu1 = sceKernelGetProcessTimeWide();
+                if (ds) {
+                    __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
+                    if (t_cpu1 > t_cpu0) __atomic_add_fetch(&g_lp_tex_ds_cpu_us, (t_cpu1 - t_cpu0), __ATOMIC_RELAXED);
+                    glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+                    uint64_t t_tex1 = sceKernelGetProcessTimeWide();
+                    __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
+                    if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
+                    loadprof_tick(t_tex1, "subds", 0);
+                    return;
+                }
             }
         }
         uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
@@ -1802,7 +2272,16 @@ static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo
             if (ds) {
                 __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
                 if (t_cpu1 > t_cpu0) __atomic_add_fetch(&g_lp_tex_ds_cpu_us, (t_cpu1 - t_cpu0), __ATOMIC_RELAXED);
-                glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+                if (use_565) {
+                    size_t c2_sz = 0;
+                    uint16_t *c565 = convert_to_rgb565(nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds, &c2_sz);
+                    if (c565) {
+                        glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, c565);
+                        release_conv_buf((uint8_t *)c565, c2_sz);
+                    }
+                } else {
+                    glTexSubImage2D(target, 0, xo >> shift, yo >> shift, nw, nh, GL_RGBA, GL_UNSIGNED_BYTE, ds);
+                }
                 release_conv_buf(conv, conv_sz);
                 uint64_t t_tex1 = sceKernelGetProcessTimeWide();
                 __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
@@ -1812,6 +2291,27 @@ static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo
             }
         }
         release_conv_buf(conv, conv_sz);
+        return;
+    }
+    if (level > 0 && no_mips) return; // sub-mips dropped for single-level 2D texture (P6)
+    if (use_565) {
+        if (fmt == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) {
+            glTexSubImage2D(target, level, xo, yo, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, data);
+        } else {
+            uint16_t *c565 = convert_to_rgb565(w, h, fmt, type, data, &conv_sz);
+            if (c565) {
+                glTexSubImage2D(target, level, xo, yo, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, c565);
+                release_conv_buf((uint8_t *)c565, conv_sz);
+            } else {
+                glTexSubImage2D(target, level, xo, yo, w, h, fmt, type, data);
+            }
+        }
+        if (data) {
+            uint64_t t_tex1 = sceKernelGetProcessTimeWide();
+            __atomic_add_fetch(&g_lp_tex_uploads, 1u, __ATOMIC_RELAXED);
+            if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
+            loadprof_tick(t_tex1, "sub565", 0);
+        }
         return;
     }
     uint8_t *conv = convert_to_rgba8(g_bound_tex_2d, w, h, fmt, type, data, &conv_sz);
@@ -1868,12 +2368,24 @@ static void gl_shim_FramebufferTexture2D(GLenum target, GLenum att, GLenum texta
         GLsizei ow = (GLsizei)g_tex_orig_w[tex];
         GLsizei oh = (GLsizei)g_tex_orig_h[tex];
         GLuint prev_tex = g_bound_tex_2d;
+        int use_565 = g_tex_is_rgb565[tex];
         glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        if (use_565) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, ow, oh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
+        } else {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
         glBindTexture(GL_TEXTURE_2D, prev_tex);
         g_tex_downscaled[tex] = 0;
         g_tex_mip_levels[tex] = 0;
-        LOGI("[MEM-TEX] Restored FBO RenderTexture tex=%u to full %dx%d", tex, (int)ow, (int)oh);
+        LOGI("[MEM-TEX] Restored FBO RenderTexture tex=%u to full %dx%d%s", tex, (int)ow, (int)oh, use_565 ? " (RGB565)" : "");
+        vram_tex_set(tex, TEXK_RT, ow, oh, 1, use_565 ? 0x8D62 : GL_RGBA, vram_est_tex_bytes(ow, oh, use_565 ? 2 : 4, 0, 0));
+    } else if (att == GL_COLOR_ATTACHMENT0 && tex > 0 && tex < MAX_TRACKED_TEX && g_tex_kind[tex] != TEXK_RT) {
+        GLsizei tw = g_tex_cur_w[tex] ? (GLsizei)g_tex_cur_w[tex] : g_disp_w;
+        GLsizei th = g_tex_cur_h[tex] ? (GLsizei)g_tex_cur_h[tex] : g_disp_h;
+        uint32_t rt_bpp = g_tex_is_rgb565[tex] ? 2u : 4u;
+        vram_tex_set(tex, TEXK_RT, tw, th, 1, g_tex_ifmt[tex] ? g_tex_ifmt[tex] : GL_RGBA,
+                     vram_est_tex_bytes(tw, th, rt_bpp, 0, 0));
     }
     glFramebufferTexture2D(target, att, textarget, tex, level);
 }
@@ -2064,7 +2576,7 @@ static void gl_shim_TexParameteri(GLenum target, GLenum pname, GLint param) {
         return;
     }
     if (target == GL_TEXTURE_2D && pname == GL_TEXTURE_MIN_FILTER &&
-        g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_downscaled[g_bound_tex_2d] > 0) {
+        g_bound_tex_2d < MAX_TRACKED_TEX && (g_tex_downscaled[g_bound_tex_2d] > 0 || g_tex_no_mips[g_bound_tex_2d] > 0)) {
         if (param == GL_LINEAR_MIPMAP_LINEAR || param == GL_LINEAR_MIPMAP_NEAREST) param = GL_LINEAR;
         else if (param == GL_NEAREST_MIPMAP_LINEAR || param == GL_NEAREST_MIPMAP_NEAREST) param = GL_NEAREST;
     }
@@ -2087,6 +2599,8 @@ static void gl_shim_BindTexture(GLenum target, GLuint tex) {
     }
     if (target == GL_TEXTURE_2D) {
         g_bound_tex_2d = tex;
+    } else if (target == GL_TEXTURE_CUBE_MAP) {
+        g_bound_tex_cube = tex;
     }
     glBindTexture(target, tex);
 }
@@ -2099,11 +2613,16 @@ static void gl_shim_DeleteTextures(GLsizei n, const GLuint *textures) {
                 g_tex_swizzle[textures[i]][0] = 0;
                 g_tex_downscaled[textures[i]] = 0;
                 g_tex_mip_levels[textures[i]] = 0;
+                g_tex_is_rgb565[textures[i]] = 0;
+                g_tex_no_mips[textures[i]] = 0;
+                g_tex_is_depth_dummy[textures[i]] = 0;
                 g_tex_orig_w[textures[i]] = 0;
                 g_tex_orig_h[textures[i]] = 0;
+                vram_tex_set(textures[i], TEXK_NONE, 0, 0, 0, 0, 0);
             }
             for (int u = 0; u < MAX_TEX_UNITS; u++) {
                 if (g_bound_tex_2d_units[u] == textures[i]) g_bound_tex_2d_units[u] = 0;
+                if (g_bound_tex_cube_units[u] == textures[i]) g_bound_tex_cube_units[u] = 0;
             }
         }
     }
@@ -2121,6 +2640,7 @@ void egl_shim_upload_video_rgba(GLuint tex_id, GLsizei w, GLsizei h, const void 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    vram_tex_set(tex_id, TEXK_VID, w, h, 1, GL_RGBA, vram_est_tex_bytes(w, h, 4, 0, 0));
     glBindTexture(GL_TEXTURE_2D, prev_tex);
     glActiveTexture(GL_TEXTURE0 + prev_unit);
 }
@@ -2759,6 +3279,21 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                  dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm,
                  lpddr_mb, cdram_mb, vgl_ram_mb, vgl_vram_mb, heap_u_mb, heap_f_mb,
                  g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL));
+            {
+                static uint32_t s_vram_prev_mb = 9999u;
+                static uint32_t s_vram_min_mb  = 9999u;
+                static uint32_t s_vram_win_cnt = 0;
+                int big_delta = (s_vram_prev_mb == 9999u) ||
+                                (vgl_vram_mb + 6u <= s_vram_prev_mb) ||
+                                (vgl_vram_mb >= s_vram_prev_mb + 12u) ||
+                                (vgl_vram_mb < s_vram_min_mb);
+                if (big_delta || (s_vram_win_cnt % 5u) == 0u) {
+                    if (vgl_vram_mb < s_vram_min_mb) s_vram_min_mb = vgl_vram_mb;
+                    vram_log_breakdown(big_delta ? "change" : "periodic", vgl_vram_mb, vgl_ram_mb);
+                }
+                s_vram_prev_mb = vgl_vram_mb;
+                s_vram_win_cnt++;
+            }
             impl_log_flush();
 
             g_hud_fps = (float)fps;

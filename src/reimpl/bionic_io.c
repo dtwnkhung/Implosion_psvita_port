@@ -426,6 +426,23 @@ typedef struct {
 } ObbCacheSlot;
 
 typedef struct {
+    int64_t  lh_off;
+    int64_t  data_off; // resolved lazily from 30-byte local header on first hit
+    int64_t  end_off;
+    uint32_t comp_size;
+    uint16_t name_len;
+    uint16_t set_idx;
+} ObbBrokenShard;
+
+#define OBB_MAX_BROKEN_SETS   64
+#define OBB_MAX_BROKEN_SHARDS 512
+
+typedef struct {
+    char name[96];
+    int  logged;
+} ObbBrokenSetInfo;
+
+typedef struct {
     SceKernelLwMutexWork mtx;
     int          mtx_init;
     SceUID       fd;
@@ -438,9 +455,15 @@ typedef struct {
     int          num_slots;
     uint32_t     lru_tick;
     ObbCacheSlot slots[OBB_CACHE_MAX_SLOTS];
+    // M8 P6: fast-fail table for orphaned shards of incomplete .split* sets in damaged mirror OBBs
+    int              broken_set_cnt;
+    ObbBrokenSetInfo broken_sets[OBB_MAX_BROKEN_SETS];
+    int              broken_shard_cnt;
+    ObbBrokenShard   broken_shards[OBB_MAX_BROKEN_SHARDS];
 } SharedObbCache;
 
 static SharedObbCache g_obb_shared = { .fd = -1 };
+static volatile uint64_t g_obb_fastfails = 0;
 
 typedef struct {
     int     in_use;
@@ -549,6 +572,248 @@ static void ensure_obb_cache_mtx(void) {
     }
 }
 
+static uint16_t rd_le16(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+static uint32_t rd_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// Parse "<base>.split<K>" from a ZIP entry name; returns 1 with base_len & split_idx on match.
+static int parse_split_name(const char *name, size_t nlen, size_t *out_base_len, int *out_k) {
+    if (!name || nlen < 7) return 0;
+    size_t i = nlen;
+    while (i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9') i--;
+    if (i == nlen || i < 6) return 0; // no trailing digits or too short
+    if (memcmp(name + i - 6, ".split", 6) != 0) return 0;
+    int k = 0;
+    for (size_t j = i; j < nlen; j++) {
+        k = k * 10 + (name[j] - '0');
+        if (k > 1024) return 0;
+    }
+    *out_base_len = i - 6;
+    *out_k = k;
+    return 1;
+}
+
+typedef struct {
+    const char *base_ptr;
+    size_t      base_len;
+    int         max_k;
+    int         present_cnt;
+    uint64_t    mask;
+    int         broken_set_idx;
+} SplitSetTmp;
+
+// M8 P6: One-time ZIP Central Directory scan on first OBB open to identify incomplete .split* sets
+// (e.g. sharedassets9.assets missing split9 in damaged mirror OBBs). Fast-failing reads into their
+// orphaned shards at the I/O layer prevents 33x/frame SD card retry storms (0.4 FPS in hw_run_4b)
+// without fabricating any game data, and automatically arms 0 shards on a clean complete OBB.
+static void obb_scan_incomplete_splits_locked(SceUID sfd, int64_t fsz) {
+    g_obb_shared.broken_set_cnt = 0;
+    g_obb_shared.broken_shard_cnt = 0;
+    if (sfd < 0 || fsz < 22LL) return;
+
+    size_t tail_sz = (fsz > 4096LL) ? 4096u : (size_t)fsz;
+    uint8_t tail[4096];
+    if (sceIoLseek(sfd, (SceOff)(fsz - (int64_t)tail_sz), SCE_SEEK_SET) < 0) return;
+    int tr = sceIoRead(sfd, tail, (SceSize)tail_sz);
+    if (tr < 22) return;
+
+    int eocd = -1;
+    for (int i = tr - 22; i >= 0; i--) {
+        if (rd_le32(tail + i) == 0x06054B50u) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd < 0) return;
+    uint16_t total_ent = rd_le16(tail + eocd + 10);
+    uint32_t cd_size   = rd_le32(tail + eocd + 12);
+    uint32_t cd_off    = rd_le32(tail + eocd + 16);
+    if (cd_size == 0 || cd_size > 8u * 1024u * 1024u || (int64_t)cd_off + (int64_t)cd_size > fsz) return;
+
+    uint8_t *cd = (uint8_t *)malloc(cd_size);
+    if (!cd) return;
+    if (sceIoLseek(sfd, (SceOff)cd_off, SCE_SEEK_SET) < 0) { free(cd); return; }
+    size_t got = 0;
+    while (got < cd_size) {
+        int r = sceIoRead(sfd, cd + got, (SceSize)(cd_size - got));
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    if (got < cd_size) { free(cd); return; }
+
+    const int max_sets = 256;
+    SplitSetTmp *sets = (SplitSetTmp *)calloc((size_t)max_sets, sizeof(SplitSetTmp));
+    if (!sets) { free(cd); return; }
+    int n_sets = 0;
+
+    // Pass 1: discover all .split* sets and which indices are present
+    size_t off = 0;
+    uint32_t parsed = 0;
+    while (off + 46u <= cd_size) {
+        if (rd_le32(cd + off) != 0x02014B50u) break;
+        uint16_t nlen = rd_le16(cd + off + 28);
+        uint16_t elen = rd_le16(cd + off + 30);
+        uint16_t clen = rd_le16(cd + off + 32);
+        if (off + 46u + nlen + elen + clen > cd_size) break;
+        const char *name = (const char *)(cd + off + 46u);
+        size_t blen = 0;
+        int k = 0;
+        if (parse_split_name(name, nlen, &blen, &k)) {
+            int found = -1;
+            for (int s = 0; s < n_sets; s++) {
+                if (sets[s].base_len == blen && memcmp(sets[s].base_ptr, name, blen) == 0) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found < 0 && n_sets < max_sets) {
+                found = n_sets++;
+                sets[found].base_ptr = name;
+                sets[found].base_len = blen;
+                sets[found].max_k = -1;
+                sets[found].present_cnt = 0;
+                sets[found].mask = 0;
+                sets[found].broken_set_idx = -1;
+            }
+            if (found >= 0) {
+                if (k > sets[found].max_k) sets[found].max_k = k;
+                if (k >= 0 && k < 64) {
+                    if (!(sets[found].mask & (1ULL << k))) {
+                        sets[found].mask |= (1ULL << k);
+                        sets[found].present_cnt++;
+                    }
+                } else {
+                    sets[found].present_cnt++;
+                }
+            }
+        }
+        parsed++;
+        off += 46u + nlen + elen + clen;
+    }
+
+    // Mark incomplete split sets (any missing shard in 0..max_k)
+    for (int s = 0; s < n_sets; s++) {
+        if (sets[s].max_k >= 0 && sets[s].present_cnt < sets[s].max_k + 1) {
+            if (g_obb_shared.broken_set_cnt < OBB_MAX_BROKEN_SETS) {
+                int bi = g_obb_shared.broken_set_cnt++;
+                sets[s].broken_set_idx = bi;
+                size_t cp = sets[s].base_len;
+                if (cp >= sizeof(g_obb_shared.broken_sets[bi].name)) {
+                    cp = sizeof(g_obb_shared.broken_sets[bi].name) - 1u;
+                }
+                memcpy(g_obb_shared.broken_sets[bi].name, sets[s].base_ptr, cp);
+                g_obb_shared.broken_sets[bi].name[cp] = '\0';
+                g_obb_shared.broken_sets[bi].logged = 0;
+            }
+        }
+    }
+
+    // Pass 2: record orphaned shard ranges for incomplete split sets
+    if (g_obb_shared.broken_set_cnt > 0) {
+        off = 0;
+        while (off + 46u <= cd_size) {
+            if (rd_le32(cd + off) != 0x02014B50u) break;
+            uint32_t comp_sz = rd_le32(cd + off + 20);
+            uint16_t nlen    = rd_le16(cd + off + 28);
+            uint16_t elen    = rd_le16(cd + off + 30);
+            uint16_t clen    = rd_le16(cd + off + 32);
+            uint32_t lh_off  = rd_le32(cd + off + 42);
+            if (off + 46u + nlen + elen + clen > cd_size) break;
+            const char *name = (const char *)(cd + off + 46u);
+            size_t blen = 0;
+            int k = 0;
+            if (comp_sz > 0 && parse_split_name(name, nlen, &blen, &k)) {
+                for (int s = 0; s < n_sets; s++) {
+                    if (sets[s].broken_set_idx >= 0 && sets[s].base_len == blen &&
+                        memcmp(sets[s].base_ptr, name, blen) == 0) {
+                        if (g_obb_shared.broken_shard_cnt < OBB_MAX_BROKEN_SHARDS) {
+                            ObbBrokenShard *sh = &g_obb_shared.broken_shards[g_obb_shared.broken_shard_cnt++];
+                            sh->lh_off    = (int64_t)lh_off;
+                            sh->data_off  = 0;
+                            sh->end_off   = 0;
+                            sh->comp_size = comp_sz;
+                            sh->name_len  = nlen;
+                            sh->set_idx   = (uint16_t)sets[s].broken_set_idx;
+                        }
+                        break;
+                    }
+                }
+            }
+            off += 46u + nlen + elen + clen;
+        }
+        // Sort shards by lh_off for O(log N) lookup during reads
+        for (int i = 1; i < g_obb_shared.broken_shard_cnt; i++) {
+            ObbBrokenShard key = g_obb_shared.broken_shards[i];
+            int j = i - 1;
+            while (j >= 0 && g_obb_shared.broken_shards[j].lh_off > key.lh_off) {
+                g_obb_shared.broken_shards[j + 1] = g_obb_shared.broken_shards[j];
+                j--;
+            }
+            g_obb_shared.broken_shards[j + 1] = key;
+        }
+    }
+
+    LOGI("[OBB-IO] CD scan (%u/%u entries, %d split sets): %d incomplete split sets (%d orphaned shards -> fast-fail %s)",
+         (unsigned)parsed, (unsigned)total_ent, n_sets, g_obb_shared.broken_set_cnt,
+         g_obb_shared.broken_shard_cnt, g_obb_shared.broken_shard_cnt > 0 ? "ARMED" : "idle/clean OBB");
+    free(sets);
+    free(cd);
+}
+
+// Check if a read at [pos, pos+count) hits the payload of a known-incomplete split shard.
+// Allows ZIP local header reads to pass normally; fast-fails payload reads with EIO (zero SD I/O).
+static int obb_is_broken_split_payload_locked(int64_t pos, size_t count) {
+    int n = g_obb_shared.broken_shard_cnt;
+    if (n <= 0 || count == 0) return 0;
+    // Binary search for largest index with lh_off <= pos
+    int lo = 0, hi = n - 1, cand = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        if (g_obb_shared.broken_shards[mid].lh_off <= pos) {
+            cand = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if (cand < 0) return 0;
+    ObbBrokenShard *sh = &g_obb_shared.broken_shards[cand];
+    int64_t max_end = sh->end_off ? sh->end_off : (sh->lh_off + 30LL + (int64_t)sh->name_len + 8192LL + (int64_t)sh->comp_size);
+    if (pos >= max_end) return 0;
+
+    // Resolve exact local-header payload offset lazily on first touch of this shard
+    if (sh->data_off == 0) {
+        uint8_t lh[30];
+        if (sceIoLseek(g_obb_shared.fd, (SceOff)sh->lh_off, SCE_SEEK_SET) >= 0) {
+            int r = sceIoRead(g_obb_shared.fd, lh, 30);
+            g_obb_shared.phys_pos = sh->lh_off + (r > 0 ? r : 0);
+            if (r == 30 && rd_le32(lh) == 0x04034B50u) {
+                uint16_t ln = rd_le16(lh + 26);
+                uint16_t le = rd_le16(lh + 28);
+                sh->data_off = sh->lh_off + 30LL + (int64_t)ln + (int64_t)le;
+                sh->end_off  = sh->data_off + (int64_t)sh->comp_size;
+            }
+        }
+        if (sh->data_off == 0) {
+            sh->data_off = sh->lh_off + 30LL + (int64_t)sh->name_len;
+            sh->end_off  = sh->data_off + (int64_t)sh->comp_size;
+        }
+    }
+    if (pos >= sh->data_off && pos < sh->end_off) {
+        if (sh->set_idx < (uint16_t)g_obb_shared.broken_set_cnt && !g_obb_shared.broken_sets[sh->set_idx].logged) {
+            g_obb_shared.broken_sets[sh->set_idx].logged = 1;
+            LOGW("[OBB-IO] Fast-failing payload read into incomplete split asset '%s' (missing shard(s); prevents SD retry storm)",
+                 g_obb_shared.broken_sets[sh->set_idx].name);
+        }
+        __atomic_add_fetch(&g_obb_fastfails, 1ULL, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return 0;
+}
+
 // Returns 1 if mapped is handled by persistent shared OBB cache, 0 to fall back to dedicated sceIoOpen, -1 on ENOENT
 static int obb_shared_ensure_open(const char *mapped) {
     ensure_obb_cache_mtx();
@@ -581,6 +846,8 @@ static int obb_shared_ensure_open(const char *mapped) {
 
     g_obb_shared.fd = sfd;
     g_obb_shared.size = (fsz >= 0) ? (int64_t)fsz : 0LL;
+    obb_scan_incomplete_splits_locked(sfd, g_obb_shared.size);
+    sceIoLseek(sfd, 0, SCE_SEEK_SET);
     g_obb_shared.phys_pos = 0;
     g_obb_shared.st = st;
     g_obb_shared.st_valid = st_ok;
@@ -609,6 +876,10 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
     if (g_obb_shared.fd < 0 || pos < 0 || pos >= g_obb_shared.size || count == 0) {
         sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
         return 0;
+    }
+    if (obb_is_broken_split_payload_locked(pos, count)) {
+        sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+        return -1;
     }
     size_t rem = count;
     int64_t avail = g_obb_shared.size - pos;

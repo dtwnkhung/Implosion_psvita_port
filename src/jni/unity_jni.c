@@ -1790,14 +1790,16 @@ FieldsChar fieldsChar[]       = { { 0, 0 } };
 FieldsDouble fieldsDouble[]   = { { 0, 0.0 } };
 FieldsFloat fieldsFloat[]     = {
     { FID_density, 1.0f },
-    { FID_xdpi, 220.0f },
-    { FID_ydpi, 220.0f },
+    // Report 250 DPI (matches Implosion QualityManager::ApplyLowResolutionSetting target DPI=250.0)
+    // so Low quality never upscales Vita's 720x408 display to 811x460 software-blit FBO RTs (P6).
+    { FID_xdpi, 250.0f },
+    { FID_ydpi, 250.0f },
 };
 FieldsInt fieldsInt[] = {
     { FID_SDK_INT, 28 },
     { FID_widthPixels, 960 },
     { FID_heightPixels, 544 },
-    { FID_densityDpi, 220 },
+    { FID_densityDpi, 250 },
     { FID_versionCode, 200463000 },
     { FID_orientation, 2 }, // ORIENTATION_LANDSCAPE
     { FID_GET_META_DATA, 128 },
