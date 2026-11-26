@@ -74,16 +74,16 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
     load_runtime_config();
-    LOGI("Initializing vitaGL (960x544, ram=20MB, cdram=64MB, phycont=16MB, circular=8MB, shader_cache enabled)...");
+    LOGI("Initializing vitaGL (960x544, ram=36MB, cdram=80MB, phycont=16MB, circular=8MB, SINGLE_THREADED_GC, shader_cache enabled)...");
     vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
     vglSetShaderCachePath("ux0:data/implosion/shader_cache");
     vglSetCircularPoolSize(8 * 1024 * 1024);
     vglInitWithCustomSizes(
         0x100000,           // legacy pool 1 MB (GLES3 shaders only)
         960, 544,
-        20 * 1024 * 1024,   // RAM pool (reduced from 32 MB -> +12 MB OS LPDDR)
-        64 * 1024 * 1024,   // CDRAM pool (reduced from 108 MB -> +44 MB OS CDRAM free)
-        16 * 1024 * 1024,   // phycont pool (reduced from 24 MB -> +8 MB phycont)
+        36 * 1024 * 1024,   // RAM pool (+16 MB from 47 MB free OS LPDDR to prevent L3 GC exhaustion at boss)
+        80 * 1024 * 1024,   // CDRAM pool (+16 MB from 32 MB free OS CDRAM; leaves ~16 MB for OS + SceAvPlayer)
+        16 * 1024 * 1024,   // phycont pool
         0,
         SCE_GXM_MULTISAMPLE_NONE
     );
@@ -627,10 +627,52 @@ static GLuint get_copy_buf(GLenum target) {
     return (target == GL_COPY_READ_BUFFER_ES3) ? g_bound_copy_read_buf : g_bound_copy_write_buf;
 }
 
+// Per-buffer monotonic ring-write tracker for gl_shim_MapBufferRange (L3/L4):
+// Unity appends dynamic UI/particle/batch data monotonically into 256 KB ring VBO/EBOs.
+// Only orphan when the ring wraps (offset == 0 or offset < max_end), using INVALIDATE_BUFFER_BIT
+// at offset == 0 to skip vitaGL's full-buffer vgl_memcpy and cut vgl_ram churn by >10x.
+#define BUF_RING_SLOTS 128
+typedef struct {
+    GLuint   buf;
+    GLintptr max_end;
+} BufRingRec;
+static BufRingRec g_buf_ring[BUF_RING_SLOTS];
+
+static BufRingRec *buf_ring_find_or_add(GLuint buf) {
+    if (!buf) return NULL;
+    uint32_t h = (buf * 2654435761u) & (BUF_RING_SLOTS - 1u);
+    for (int p = 0; p < 16; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (BUF_RING_SLOTS - 1u);
+        if (g_buf_ring[idx].buf == buf) return &g_buf_ring[idx];
+        if (g_buf_ring[idx].buf == 0) {
+            g_buf_ring[idx].buf = buf;
+            g_buf_ring[idx].max_end = 0;
+            return &g_buf_ring[idx];
+        }
+    }
+    g_buf_ring[h].buf = buf;
+    g_buf_ring[h].max_end = 0;
+    return &g_buf_ring[h];
+}
+
+static void buf_ring_reset(GLuint buf) {
+    if (!buf) return;
+    uint32_t h = (buf * 2654435761u) & (BUF_RING_SLOTS - 1u);
+    for (int p = 0; p < 16; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (BUF_RING_SLOTS - 1u);
+        if (g_buf_ring[idx].buf == buf) {
+            g_buf_ring[idx].max_end = 0;
+            return;
+        }
+        if (g_buf_ring[idx].buf == 0) return;
+    }
+}
+
 static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
     if (bufs) {
         for (GLsizei i = 0; i < n; i++) {
             ebo_invalidate(bufs[i], 1, 0);
+            buf_ring_reset(bufs[i]);
             if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
             if (bufs[i] == g_bound_ebo) g_bound_ebo = 0;
             if (bufs[i] == g_bound_copy_read_buf) g_bound_copy_read_buf = 0;
@@ -679,12 +721,17 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
     if (is_copy_buf_target(target)) {
         GLuint cb = get_copy_buf(target);
         ebo_invalidate(cb, 0, usage);
+        buf_ring_reset(cb);
         glBindBuffer(GL_ARRAY_BUFFER, cb);
         glBufferData(GL_ARRAY_BUFFER, size, data, usage);
         glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
         return;
     }
-    if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, usage);
+    if (target == GL_ARRAY_BUFFER && g_bound_array_buf) buf_ring_reset(g_bound_array_buf);
+    if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) {
+        ebo_invalidate(g_bound_ebo, 0, usage);
+        buf_ring_reset(g_bound_ebo);
+    }
     glBufferData(target, size, data, usage);
 }
 
@@ -702,12 +749,32 @@ static void gl_shim_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr siz
 }
 
 static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
-    // vitaGL keeps up to FRAME_PURGE_FREQ (4) frames in flight; Unity's GL_MAP_UNSYNCHRONIZED_BIT
-    // ring writes can wrap and overwrite in-flight GPU vertices/indices unless vitaGL orphans the buffer.
+    GLuint active_buf = 0;
+    if (is_copy_buf_target(target)) active_buf = get_copy_buf(target);
+    else if (target == GL_ARRAY_BUFFER) active_buf = g_bound_array_buf;
+    else if (target == GL_ELEMENT_ARRAY_BUFFER) active_buf = g_bound_ebo;
+
+    // vitaGL keeps up to FRAME_PURGE_FREQ (4) frames in flight. Orphan a ring VBO/EBO ONLY when
+    // the write wraps or overlaps a previously written range (offset == 0 or offset < max_end).
+    // Monotonic ring appends (offset >= max_end) write into untouched tail space with zero realloc/memcpy.
     if ((access & 0x0002u /* GL_MAP_WRITE_BIT */) && !(access & 0x0001u /* GL_MAP_READ_BIT */)) {
+        BufRingRec *rr = buf_ring_find_or_add(active_buf);
+        int explicit_inv_buf = (access & 0x0008u /* GL_MAP_INVALIDATE_BUFFER_BIT */) != 0;
+        int wrapped = (!rr) || (offset == 0 && rr->max_end > 0) || (offset < rr->max_end);
+
         access &= ~0x0020u; // strip GL_MAP_UNSYNCHRONIZED_BIT
-        if (!(access & (0x0004u /* GL_MAP_INVALIDATE_RANGE_BIT */ | 0x0008u /* GL_MAP_INVALIDATE_BUFFER_BIT */))) {
-            access |= 0x0004u; // force GL_MAP_INVALIDATE_RANGE_BIT so vitaGL reallocates if in-flight
+        if (explicit_inv_buf || (wrapped && offset == 0)) {
+            // Whole-buffer orphan: INVALIDATE_BUFFER_BIT skips vitaGL's full-buffer vgl_memcpy!
+            access = (access & ~0x0004u) | 0x0008u;
+            if (rr) rr->max_end = offset + length;
+        } else if (wrapped) {
+            // Partial overwrite inside active ring: orphan & preserve prefix safely
+            access |= 0x0004u;
+            if (rr) rr->max_end = offset + length;
+        } else {
+            // Monotonic append into untouched ring tail: keep current buffer without reallocating
+            access &= ~(0x0004u | 0x0008u);
+            if (rr && offset + length > rr->max_end) rr->max_end = offset + length;
         }
     }
     if (access & 0x0002u) {
@@ -2092,11 +2159,13 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             uint32_t cdram_mb = (uint32_t)(mi.size_cdram / (1024 * 1024));
             uint32_t heap_u_mb = (uint32_t)((size_t)heap.uordblks / (1024 * 1024));
             uint32_t heap_f_mb = (uint32_t)((size_t)heap.fordblks / (1024 * 1024));
+            uint32_t vgl_ram_mb  = (uint32_t)(vglMemFree(VGL_MEM_RAM) / (1024 * 1024));
+            uint32_t vgl_vram_mb = (uint32_t)(vglMemFree(VGL_MEM_VRAM) / (1024 * 1024));
 
-            LOGI("[PERF] swap=%u fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u sys_lpddr=%uMB sys_cdram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved)",
+            LOGI("[PERF] swap=%u fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u sys_lpddr=%uMB sys_cdram=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved)",
                  idx, fps, avg_ms, max_ms, drw_pf,
                  dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm,
-                 lpddr_mb, cdram_mb, heap_u_mb, heap_f_mb,
+                 lpddr_mb, cdram_mb, vgl_ram_mb, vgl_vram_mb, heap_u_mb, heap_f_mb,
                  g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL));
             impl_log_flush();
 

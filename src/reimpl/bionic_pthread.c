@@ -1,5 +1,6 @@
 #include "reimpl/bionic_pthread.h"
 #include "reimpl/logger.h"
+#include "loader/so_util.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -8,6 +9,34 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/rtc.h>
+
+static uint64_t abstime_diff_us(const struct timespec *abstime) {
+    uint64_t tgt_us = (uint64_t)abstime->tv_sec * 1000000ULL + (uint64_t)abstime->tv_nsec / 1000ULL;
+    uint64_t now_us;
+    // Detect CLOCK_MONOTONIC timestamps (uptime seconds < 1e9) vs CLOCK_REALTIME (Unix epoch >= 1e9)
+    if (abstime->tv_sec < 1000000000L) {
+        now_us = sceKernelGetProcessTimeWide();
+    } else {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        now_us = (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
+    }
+    return (tgt_us > now_us) ? (tgt_us - now_us) : 0ULL;
+}
+
+static void log_long_wait_timeout(const char *kind, uint64_t waited_us, void *lr) {
+    if (waited_us < 500000ULL) return;
+    static volatile uint32_t cnt = 0;
+    uint32_t n = __atomic_add_fetch(&cnt, 1, __ATOMIC_RELAXED);
+    if (n <= 20u || (n % 50u) == 0u) {
+        so_module *m = so_find_module_by_addr((uintptr_t)lr);
+        LOGW("[WAIT-TIMEOUT] #%u %s waited=%.1fms tid=0x%x lr=%p (%s+0x%x)",
+             (unsigned)n, kind, (double)waited_us / 1000.0,
+             (unsigned)sceKernelGetThreadId(), lr,
+             (m && m->soname) ? m->soname : "loader",
+             m ? (unsigned)((uintptr_t)lr - m->load_addr) : 0u);
+    }
+}
 
 #define BIONIC_MUTEX_INIT_NORMAL     0x0000u
 #define BIONIC_MUTEX_INIT_RECURSIVE  0x4000u
@@ -298,15 +327,13 @@ int bionic_pthread_cond_timedwait(bionic_cond_t *cond, bionic_mutex_t *mutex, co
     SceKernelLwMutexWork *rm = ensure_mutex(mutex);
     vita_cond_impl *impl = ensure_cond(cond, rm);
     if (!impl || !rm || !impl->created) return EINVAL;
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    uint64_t now_us = (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
-    uint64_t tgt_us = (uint64_t)abstime->tv_sec * 1000000ULL + (uint64_t)abstime->tv_nsec / 1000ULL;
-    if (tgt_us <= now_us) return ETIMEDOUT;
-    uint64_t diff = tgt_us - now_us;
+    uint64_t diff = abstime_diff_us(abstime);
+    if (diff == 0) return ETIMEDOUT;
     SceUInt to = (diff > 0x7fffffffULL) ? 0x7fffffffU : (SceUInt)diff;
+    uint64_t t0 = sceKernelGetProcessTimeWide();
     int rc = sceKernelWaitLwCond(&impl->cond, &to);
     if (rc >= 0) return 0;
+    log_long_wait_timeout("cond_timedwait", sceKernelGetProcessTimeWide() - t0, __builtin_return_address(0));
     return ETIMEDOUT;
 }
 
@@ -318,8 +345,10 @@ int bionic_pthread_cond_timedwait_relative_np(bionic_cond_t *cond, bionic_mutex_
     uint64_t us = (uint64_t)reltime->tv_sec * 1000000ULL + (uint64_t)reltime->tv_nsec / 1000ULL;
     if (us == 0) return ETIMEDOUT;
     SceUInt to = (us > 0x7fffffffULL) ? 0x7fffffffU : (SceUInt)us;
+    uint64_t t0 = sceKernelGetProcessTimeWide();
     int rc = sceKernelWaitLwCond(&impl->cond, &to);
     if (rc >= 0) return 0;
+    log_long_wait_timeout("cond_timedwait_rel", sceKernelGetProcessTimeWide() - t0, __builtin_return_address(0));
     return ETIMEDOUT;
 }
 
@@ -445,11 +474,8 @@ int bionic_sem_timedwait(bionic_sem_t *sem, const struct timespec *abstime) {
     vita_sem_impl *s = ensure_sem(sem);
     if (!s) { errno = EINVAL; return -1; }
     if (!abstime) return bionic_sem_wait(sem);
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    uint64_t now_us = (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
-    uint64_t tgt_us = (uint64_t)abstime->tv_sec * 1000000ULL + (uint64_t)abstime->tv_nsec / 1000ULL;
-    if (tgt_us <= now_us) {
+    uint64_t diff = abstime_diff_us(abstime);
+    if (diff == 0) {
         int prc = sceKernelPollSema(s->sema, 1);
         if (prc >= 0) {
             __atomic_sub_fetch(&s->count, 1, __ATOMIC_RELAXED);
@@ -458,13 +484,14 @@ int bionic_sem_timedwait(bionic_sem_t *sem, const struct timespec *abstime) {
         errno = ETIMEDOUT;
         return -1;
     }
-    uint64_t diff = tgt_us - now_us;
     SceUInt timeout = (diff > 0x7fffffffULL) ? 0x7fffffffU : (SceUInt)diff;
+    uint64_t t0 = sceKernelGetProcessTimeWide();
     int rc = sceKernelWaitSema(s->sema, 1, &timeout);
     if (rc >= 0) {
         __atomic_sub_fetch(&s->count, 1, __ATOMIC_RELAXED);
         return 0;
     }
+    log_long_wait_timeout("sem_timedwait", sceKernelGetProcessTimeWide() - t0, __builtin_return_address(0));
     errno = ETIMEDOUT;
     return -1;
 }

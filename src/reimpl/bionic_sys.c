@@ -312,9 +312,22 @@ static long bionic_futex(volatile int *uaddr, int op, int val, const struct time
                 return -1;
             }
             SceUInt to = (us > 0x7fffffffULL) ? 0x7fffffffU : (SceUInt)us;
+            uint64_t t0 = sceKernelGetProcessTimeWide();
             rc = sceKernelWaitLwCond(&b->cond, &to);
             sceKernelUnlockLwMutex(&b->mtx, 1);
-            if (rc < 0) { errno = ETIMEDOUT; return -1; }
+            if (rc < 0) {
+                uint64_t dt = sceKernelGetProcessTimeWide() - t0;
+                if (dt >= 500000ULL) {
+                    static volatile uint32_t fto = 0;
+                    uint32_t n = __atomic_add_fetch(&fto, 1, __ATOMIC_RELAXED);
+                    if (n <= 20u || (n % 50u) == 0u) {
+                        LOGW("[WAIT-TIMEOUT] #%u futex(uaddr=%p) waited=%.1fms tid=0x%x",
+                             (unsigned)n, (void *)uaddr, (double)dt / 1000.0, (unsigned)sceKernelGetThreadId());
+                    }
+                }
+                errno = ETIMEDOUT;
+                return -1;
+            }
             return 0;
         }
         rc = sceKernelWaitLwCond(&b->cond, NULL);
