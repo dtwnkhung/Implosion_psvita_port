@@ -220,7 +220,7 @@ static size_t wrap_fwrite(const void *ptr, size_t size, size_t nmemb, FILE *f) {
     return fwrite(ptr, size, nmemb, f);
 }
 static int wrap_fflush(FILE *f) {
-    if (!f || is_bionic_stdstream(f)) return 0;
+    if (!f || is_bionic_stdstream(f) || bionic_io_is_obb_file(f)) return 0;
     return fflush(f);
 }
 
@@ -383,21 +383,21 @@ static const so_default_dynlib g_default_dynlib[] = {
 
     // File I/O & mmap
     { "fopen", (uintptr_t)&bionic_fopen },
-    { "fdopen", (uintptr_t)&fdopen },
-    { "fclose", (uintptr_t)&fclose },
-    { "fread", (uintptr_t)&fread },
+    { "fdopen", (uintptr_t)&bionic_fdopen },
+    { "fclose", (uintptr_t)&bionic_fclose },
+    { "fread", (uintptr_t)&bionic_fread },
     { "fwrite", (uintptr_t)&wrap_fwrite },
-    { "fseek", (uintptr_t)&fseek },
-    { "ftell", (uintptr_t)&ftell },
+    { "fseek", (uintptr_t)&bionic_fseek },
+    { "ftell", (uintptr_t)&bionic_ftell },
     { "fflush", (uintptr_t)&wrap_fflush },
-    { "feof", (uintptr_t)&feof },
-    { "ferror", (uintptr_t)&ferror },
-    { "clearerr", (uintptr_t)&clearerr },
-    { "fgets", (uintptr_t)&fgets },
+    { "feof", (uintptr_t)&bionic_feof },
+    { "ferror", (uintptr_t)&bionic_ferror },
+    { "clearerr", (uintptr_t)&bionic_clearerr },
+    { "fgets", (uintptr_t)&bionic_fgets },
     { "fputs", (uintptr_t)&wrap_fputs },
     { "fputc", (uintptr_t)&fputc },
-    { "getc", (uintptr_t)&fgetc },
-    { "setvbuf", (uintptr_t)&setvbuf },
+    { "getc", (uintptr_t)&bionic_fgetc },
+    { "setvbuf", (uintptr_t)&bionic_setvbuf },
     { "fprintf", (uintptr_t)&wrap_fprintf },
     { "vfprintf", (uintptr_t)&wrap_vfprintf },
     { "fscanf", (uintptr_t)&fscanf },

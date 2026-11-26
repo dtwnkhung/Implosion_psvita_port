@@ -58,10 +58,38 @@ typedef struct {
     uint32_t f_spare[4];
 } statfs_bionic;
 
+typedef struct {
+    uint64_t bytes;
+    uint64_t reads;
+    uint64_t read_us;
+    uint64_t seeks;
+    uint64_t opens;
+    uint64_t cache_hits;
+    uint64_t cache_misses;
+    uint64_t last_read_us;
+} BionicObbIoStats;
+
+typedef void (*bionic_obb_activity_cb_t)(uint64_t now_us);
+
 void bionic_io_remap_path(const char *in, char *out, size_t out_sz);
 uint64_t bionic_io_get_obb_read_bytes(void);
+void bionic_io_get_obb_stats(BionicObbIoStats *out);
+void bionic_io_set_obb_activity_cb(bionic_obb_activity_cb_t cb);
+
+int bionic_io_is_obb_file(FILE *f);
 
 FILE *bionic_fopen(const char *path, const char *mode);
+FILE *bionic_fdopen(int fd, const char *mode);
+int bionic_fclose(FILE *f);
+size_t bionic_fread(void *ptr, size_t size, size_t nmemb, FILE *f);
+int bionic_fseek(FILE *f, long offset, int whence);
+long bionic_ftell(FILE *f);
+int bionic_feof(FILE *f);
+int bionic_ferror(FILE *f);
+void bionic_clearerr(FILE *f);
+char *bionic_fgets(char *s, int size, FILE *f);
+int bionic_fgetc(FILE *f);
+int bionic_setvbuf(FILE *f, char *buf, int mode, size_t size);
 int bionic_open(const char *path, int flags, ...);
 int bionic_close(int fd);
 int bionic_dup(int fd);
