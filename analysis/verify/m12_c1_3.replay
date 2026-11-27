@@ -1,0 +1,30 @@
+# Dark stage visual check: C1-3 (L01S03) — exact 525,232 -> 850,440 (NO post-pan 380,260!)
+touch M+65  M+75   480 380
+touch M+165 M+175  28  143
+touch M+275 M+285  525 232
+touch M+360 M+380  850 440
+touch M+520 M+530  720 460
+touch M+580 M+590  720 460
+
+# Skip intro dialogue
+btn M+880  M+890  CROSS
+touch M+910 M+920 865 505
+btn M+940  M+950  CROSS
+touch M+970 M+980 865 505
+btn M+1000 M+1010 CROSS
+touch M+1030 M+1040 865 505
+
+cap M+1080 c1_3_start
+stick M+1090 M+1190 190 65 128 128
+btn M+1200 M+1210 SQUARE
+btn M+1225 M+1235 SQUARE
+btn M+1250 M+1260 TRIANGLE
+cap M+1280 c1_3_combat1
+stick M+1290 M+1380 190 70 128 128
+btn M+1390 M+1400 CIRCLE
+btn M+1420 M+1430 SQUARE
+cap M+1450 c1_3_combat2
+btn M+1470 M+1480 SQUARE
+btn M+1495 M+1505 TRIANGLE
+cap M+1530 c1_3_combat3
+quit M+1560

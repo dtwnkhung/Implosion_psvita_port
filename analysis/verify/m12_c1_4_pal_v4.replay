@@ -1,0 +1,100 @@
+# C1-4 (L01S04 Visceral Glitch) w/ Diana LV 15: clear Wave 1 AND Wave 2 to spawn WM-1 PALADIN, skip spawn cutscene, capture enemy bullets firing!
+touch M+65  M+75   480 380
+touch M+165 M+175  28  143
+touch M+275 M+285  525 250
+touch M+345 M+355  380 260
+touch M+400 M+420  850 440
+touch M+565 M+575  720 460
+touch M+625 M+635  720 460
+
+# Skip intro / dialog cutscenes
+btn M+900  M+910  CROSS
+btn M+930  M+940  CROSS
+btn M+960  M+970  CROSS
+btn M+990  M+1000 CROSS
+btn M+1020 M+1030 CROSS
+
+# Kill Wave 1 (3x MUTAFORM-1) cleanly
+stick M+1050 M+1075 180 80 128 128
+btn M+1095 M+1105 SQUARE
+btn M+1118 M+1128 SQUARE
+btn M+1140 M+1150 SQUARE
+btn M+1162 M+1172 TRIANGLE
+btn M+1188 M+1198 CIRCLE
+btn M+1220 M+1230 SQUARE
+btn M+1242 M+1252 SQUARE
+btn M+1264 M+1274 SQUARE
+btn M+1286 M+1296 TRIANGLE
+btn M+1315 M+1325 SQUARE
+btn M+1340 M+1350 TRIANGLE
+cap M+1370 pal_w1_clear
+
+# Walk slightly NW around manhole & kill Wave 2 (3x MUTAFORM-1) in center!
+stick M+1385 M+1425 70 80 128 128
+btn M+1440 M+1450 SQUARE
+btn M+1462 M+1472 SQUARE
+btn M+1484 M+1494 SQUARE
+btn M+1506 M+1516 TRIANGLE
+btn M+1535 M+1545 CIRCLE
+cap M+1565 pal_w2_mid
+btn M+1580 M+1590 SQUARE
+btn M+1602 M+1612 SQUARE
+btn M+1624 M+1634 SQUARE
+btn M+1646 M+1656 TRIANGLE
+btn M+1675 M+1685 SQUARE
+btn M+1700 M+1710 SQUARE
+cap M+1730 pal_w2_done
+
+# Kill remaining MUTAFORM-1 by the barrel (SW from M+1730 pos)
+stick M+1735 M+1765 55 180 128 128
+btn M+1770 M+1780 SQUARE
+btn M+1792 M+1802 SQUARE
+btn M+1814 M+1824 TRIANGLE
+btn M+1840 M+1850 CIRCLE
+cap M+1870 pal4_w3_done
+
+# Skip WM-1 PALADIN cutscene if triggered, move slightly right/center
+btn M+1890 M+1900 CROSS
+btn M+1920 M+1930 CROSS
+btn M+1950 M+1960 CROSS
+btn M+1980 M+1990 CROSS
+stick M+2000 M+2035 160 110 128 128
+cap M+2050 pal4_spawn
+cap M+2070 s_2070
+cap M+2085 s_2085
+cap M+2100 s_2100
+cap M+2115 s_2115
+cap M+2130 s_2130
+cap M+2145 s_2145
+cap M+2160 s_2160
+cap M+2175 s_2175
+cap M+2190 s_2190
+cap M+2205 s_2205
+cap M+2220 s_2220
+cap M+2235 s_2235
+cap M+2250 s_2250
+cap M+2265 s_2265
+cap M+2280 s_2280
+cap M+2295 s_2295
+cap M+2310 s_2310
+cap M+2325 s_2325
+cap M+2340 s_2340
+cap M+2355 s_2355
+cap M+2370 s_2370
+cap M+2385 s_2385
+cap M+2400 s_2400
+cap M+2415 s_2415
+cap M+2430 s_2430
+cap M+2445 s_2445
+cap M+2460 s_2460
+cap M+2475 s_2475
+cap M+2490 s_2490
+cap M+2505 s_2505
+cap M+2520 s_2520
+cap M+2535 s_2535
+cap M+2550 s_2550
+cap M+2565 s_2565
+cap M+2580 s_2580
+cap M+2595 s_2595
+cap M+2610 s_2610
+quit M+2645

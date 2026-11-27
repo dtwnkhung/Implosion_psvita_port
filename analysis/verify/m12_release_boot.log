@@ -1,0 +1,591 @@
+[IMPL][INFO] === Implosion: Never Lose Hope (PS Vita so_loader) M1 Boot ===
+[IMPL][INFO] [MEM] startup                  lpddr=141 MB, cdram=112 MB, phycont=26 MB
+[IMPL][INFO] Initializing vitaGL (960x544 scale=100%, ram=36MB, cdram=80MB, phycont=16MB, circular=8MB, SINGLE_THREADED_GC, NO_DEBUG, shader_cache enabled)...
+[IMPL][INFO] vitaGL initialized: renderer="SGX543MP4+" (960x544)
+[IMPL][INFO] [OVL] Overlay 2D shader initialized (prog=1, vbo=2181075192, loc_pos=0, loc_col=1)
+[IMPL][INFO] [MEM] after_vitaGL             lpddr=105 MB, cdram=32 MB, phycont=10 MB
+[IMPL][INFO] Loaded libmain.so @ 0x80910000 (span=28 KB, syms=76, reldyn=19, relplt=46, init=1)
+[IMPL][INFO] so_resolve(libmain.so): done (unresolved=0)
+[IMPL][INFO] Loaded libunity.so @ 0x92310000 (span=14388 KB, syms=357, reldyn=24475, relplt=303, init=484)
+[IMPL][INFO] so_resolve(libunity.so): done (unresolved=0)
+[IMPL][INFO] Loaded libil2cpp.so @ 0x95010000 (span=28256 KB, syms=836, reldyn=302791, relplt=445, init=42)
+[IMPL][INFO] so_resolve(libil2cpp.so): done (unresolved=0)
+[IMPL][INFO] [MEM] after_so_load            lpddr=61 MB, cdram=32 MB, phycont=10 MB
+[IMPL][INFO] so_initialize(libmain.so): running 1 ctors
+[IMPL][INFO] so_initialize(libunity.so): running 484 ctors
+[IMPL][INFO] so_initialize(libil2cpp.so): running 42 ctors
+[IMPL][INFO] All .so .init_array constructors completed.
+[IMPL][INFO] [UNLOCK] Installed 15/15 runtime full-version & all-stage unlock hooks (base=0x95010000)
+[IMPL][INFO] [SAVE] Loaded 15 PlayerPrefs entries from ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] unity_jni_init complete
+[IMPL][INFO] Calling libunity.so JNI_OnLoad @ 0x9260a7c0...
+[IMPL][INFO] [JNI] FindClass("com/unity3d/player/UnityPlayer") -> 0x81286448
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x81286448, count=20)
+[IMPL][INFO]   native[0]: initJni (Landroid/content/Context;)V -> 0x92609d58
+[IMPL][INFO]   native[1]: nativeDone ()V -> 0x92609dd8
+[IMPL][INFO]   native[2]: nativePause ()Z -> 0x92609e28
+[IMPL][INFO]   native[3]: nativeRecreateGfxState (ILandroid/view/Surface;)V -> 0x92609f64
+[IMPL][INFO]   native[4]: nativeSendSurfaceChangedEvent ()V -> 0x92609fbc
+[IMPL][INFO]   native[5]: nativeRender ()Z -> 0x9260a008
+[IMPL][INFO]   native[6]: nativeResume ()V -> 0x92609e78
+[IMPL][INFO]   native[7]: nativeLowMemory ()V -> 0x92609ebc
+[IMPL][INFO]   native[8]: nativeFocusChanged (Z)V -> 0x92609efc
+[IMPL][INFO]   native[9]: nativeSetInputString (Ljava/lang/String;)V -> 0x9260a1d0
+[IMPL][INFO]   native[10]: nativeSetInputSelection (II)V -> 0x9260a3b4
+[IMPL][INFO]   native[11]: nativeSoftInputClosed ()V -> 0x9260a4a8
+[IMPL][INFO]   native[12]: nativeSoftInputCanceled ()V -> 0x9260a410
+[IMPL][INFO]   native[13]: nativeSoftInputLostFocus ()V -> 0x9260a45c
+[IMPL][INFO]   native[14]: nativeInitWebRequest (Ljava/lang/Class;)V -> 0x9260a4f4
+[IMPL][INFO]   native[15]: nativeInjectEvent (Landroid/view/InputEvent;)Z -> 0x9260a054
+[IMPL][INFO]   native[16]: nativeUnitySendMessage (Ljava/lang/String;Ljava/lang/String;[B)V -> 0x9260a53c
+[IMPL][INFO]   native[17]: nativeIsAutorotationOn ()Z -> 0x9260a6c8
+[IMPL][INFO]   native[18]: nativeMuteMasterAudio (Z)V -> 0x9260a720
+[IMPL][INFO]   native[19]: nativeRestartActivityIndicator ()V -> 0x9260a780
+[IMPL][INFO] [JNI] FindClass("com/unity3d/player/ReflectionHelper") -> 0x812864c8
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x812864c8, count=3)
+[IMPL][INFO]   native[0]: nativeProxyInvoke (ILjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object; -> 0x925f41b0
+[IMPL][INFO]   native[1]: nativeProxyFinalize (I)V -> 0x925f42ac
+[IMPL][INFO]   native[2]: nativeProxyLogJNIInvokeException ()V -> 0x925f430c
+[IMPL][INFO] [JNI] FindClass("com/unity3d/player/GoogleARCoreApi") -> 0x81286548
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x81286548, count=3)
+[IMPL][INFO]   native[0]: initializeARCore (Landroid/app/Activity;)V -> 0x92603d60
+[IMPL][INFO]   native[1]: pauseARCore ()V -> 0x92603de8
+[IMPL][INFO]   native[2]: resumeARCore ()V -> 0x92603e38
+[IMPL][INFO] [JNI] FindClass("com/unity3d/player/GoogleVrProxy") -> 0x812865c8
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x812865c8, count=3)
+[IMPL][INFO]   native[0]: initVrJni ()V -> 0x9262aa64
+[IMPL][INFO]   native[1]: setVrVideoTransform ([[F)V -> 0x9262a8d8
+[IMPL][INFO]   native[2]: isQuiting ()Z -> 0x9262aad8
+[IMPL][INFO] [JNI] FindClass("com/unity3d/player/Camera2Wrapper") -> 0x81286648
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x81286648, count=3)
+[IMPL][INFO]   native[0]: initCamera2Jni ()V -> 0x9261abe4
+[IMPL][INFO]   native[1]: nativeFrameReady (Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;III)V -> 0x92613f38
+[IMPL][INFO]   native[2]: nativeSurfaceTextureReady (Ljava/lang/Object;)V -> 0x92613e3c
+[IMPL][INFO] libunity.so JNI_OnLoad returned 0x00010006
+[IMPL][INFO] Calling UnityPlayer.initJni @ 0x92609d58...
+[IMPL][INFO] [JNI] FindClass("bitter/jnibridge/JNIBridge") -> 0x812866c8
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x812866c8, count=2)
+[IMPL][INFO]   native[0]: invoke (JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object; -> 0x92c786a0
+[IMPL][INFO]   native[1]: delete (J)V -> 0x92c786dc
+[IMPL][INFO] [JNI] FindClass("java/lang/StringBuilder") -> 0x81286748
+[IMPL][INFO] [JNI] FindClass("android/app/Activity") -> 0x812867c8
+[IMPL][INFO] [JNI] FindClass("android/content/Intent") -> 0x81286848
+[IMPL][INFO] [JNI] FindClass("android/content/Context") -> 0x812868c8
+[IMPL][INFO] [JNI] FindClass("android/content/res/AssetManager") -> 0x81286948
+[IMPL][INFO] [JNI] AssetManager.open("bin/Data/boot.config") -> NULL
+[IMPL][INFO] [JNI] FindClass("java/io/IOException") -> 0x812869c8
+[IMPL][INFO] [JNI] FindClass("java/util/Scanner") -> 0x81286a48
+[IMPL][WARN] [JNI] GetMethodID UNMAPPED: class=java/util/Scanner method=<init> (Ljava/io/InputStream;Ljava/lang/String;)V
+[IMPL][WARN] [JNI] GetMethodID UNMAPPED: class=java/util/Scanner method=useDelimiter (Ljava/lang/String;)Ljava/util/Scanner;
+[IMPL][INFO] [JNI] FindClass("java/util/NoSuchElementException") -> 0x81286ac8
+[IMPL][INFO] UnityPlayer.initJni returned.
+[IMPL][INFO] Calling nativeRecreateGfxState(0, surface) @ 0x92609f64...
+[IMPL][INFO] ANativeWindow_fromSurface -> 0x81146ed0 (960x544)
+[IMPL][INFO] nativeRecreateGfxState returned.
+[IMPL][INFO] Calling nativeSendSurfaceChangedEvent @ 0x92609fbc...
+[IMPL][INFO] Calling nativeResume @ 0x92609e78...
+[IMPL][INFO] Calling nativeFocusChanged(true) @ 0x92609efc...
+[IMPL][INFO] [MEM] before_render_loop       lpddr=61 MB, cdram=32 MB, phycont=10 MB
+[IMPL][INFO] Main thread SceUID = 0x40000015 (libunity=0x92310000, libil2cpp=0x95010000)
+[IMPL][INFO] [INPUT] PS Vita input initialized (ctrl ANALOG_WIDE, front touch 1919x1087 -> 960x544)
+[IMPL][INFO] [JNI] FindClass("android/content/pm/PackageManager") -> 0x81286b48
+[IMPL][INFO] [JNI] FindClass("android/content/pm/PackageItemInfo") -> 0x81286bc8
+[IMPL][INFO] [JNI] FindClass("android/os/Bundle") -> 0x81286c48
+[IMPL][INFO] [JNI] Bundle.getString("com.samsung.android.vr.application.mode") -> NULL
+[IMPL][INFO] dlopen("libc.so", 0x0)
+[IMPL][INFO] dlopen("libc.so", 0x0)
+[IMPL][INFO] [JNI] FindClass("android/media/AudioManager$OnAudioFocusChangeListener") -> 0x81286cc8
+[IMPL][INFO] [JNI] FindClass("java/lang/Class") -> 0x81286d48
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x82299fc0)
+[IMPL][INFO] [JNI] FindClass("android/content/ServiceConnection") -> 0x81286dc8
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x8229a190)
+[IMPL][INFO] [JNI] FindClass("java/lang/Object") -> 0x81286e48
+[IMPL][INFO] [JNI] FindClass("android/location/LocationListener") -> 0x81286ec8
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x8229a2c0)
+[IMPL][INFO] [JNI] FindClass("android/os/Build$VERSION") -> 0x81286f48
+[IMPL][INFO] [JNI] FindClass("android/content/pm/ApplicationInfo") -> 0x81286fc8
+[IMPL][INFO] [JNI] FindClass("java/io/File") -> 0x81287048
+[IMPL][INFO] [JNI] FindClass("android/content/pm/PackageInfo") -> 0x812870c8
+[IMPL][INFO] [JNI] FindClass("java/lang/String") -> 0x81287148
+[IMPL][INFO] [JNI] Bundle.getString("unity.build-id") -> "9bbdecee-e0b0-4f0d-9634-982e650f0378"
+[IMPL][INFO] [OBB-IO] CD scan (8015/8015 entries, 109 split sets): 11 incomplete split sets (186 orphaned shards -> fast-fail ARMED)
+[IMPL][INFO] [OBB-IO] Boot metadata cache armed: CD=721KB + LH=8015 entries (281KB, 1583 sparse)
+[IMPL][INFO] [OBB-IO] Loaded persistent LH cache (8015/8015 valid, 242KB) -> Pass 1+2 RAM hit!
+[IMPL][INFO] [OBB-IO] Shared cached handle ready: ux0:data/implosion/main.200463000.com.rayark.implosion.obb (sce=31, size=3091677317 B, cache=128x64KB=8192KB via MemBlock)
+[IMPL][INFO] [JNI] FindClass("java/lang/Runnable") -> 0x812871c8
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x82637780)
+[IMPL][INFO] [JNI] FindClass("android/content/SharedPreferences") -> 0x81287248
+[IMPL][INFO] [JNI] FindClass("android/content/SharedPreferences$Editor") -> 0x812872c8
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] [JNI] FindClass("android/view/View$OnSystemUiVisibilityChangeListener") -> 0x81287348
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x8247b030)
+[IMPL][INFO] [JNI] FindClass("android/os/Looper") -> 0x812873c8
+[IMPL][INFO] [JNI] FindClass("android/os/Handler") -> 0x81287448
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x82477cd0)
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abilist) -> "armeabi-v7a,armeabi"
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abi) -> "armeabi-v7a"
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abi2) -> ""
+[IMPL][AND-I] [Unity] SystemInfo CPU = ARMv7 VFPv3 NEON, Cores = 3, Memory = 439mb
+[IMPL][AND-I] [Unity] SystemInfo ARM big.LITTLE configuration: 3 big (mask: 0x7), 0 little (mask: 0x0)
+[IMPL][AND-I] [Unity] ApplicationInfo com.rayark.implosion version 1.5.6 build 9bbdecee-e0b0-4f0d-9634-982e650f0378
+[IMPL][AND-I] [Unity] Built from '2018.4/staging' branch, Version '2018.4.14f1 (05119b33d0b7)', Build type 'Release', Scripting Backend 'il2cpp', CPU 'armeabi-v7a'
+[IMPL][INFO] [JNI] FindClass("java/lang/ClassLoader") -> 0x812874c8
+[IMPL][INFO] [JNI] ClassLoader.findLibrary("il2cpp") -> "/data/app/lib/libil2cpp.so"
+[IMPL][INFO] dlopen("/data/app/lib/libil2cpp.so", 0x0)
+[IMPL][INFO] [JNI] FindClass("android/os/Environment") -> 0x81287548
+[IMPL][WARN] open(/data/data/com.rayark.implosion/582199b00bf22ceafb6ac8dc1a383623 -> ux0:data/implosion/582199b00bf22ceafb6ac8dc1a383623, 0x2) failed (errno=2)
+[IMPL][INFO] open(/storage/emulated/0/Android/data/com.rayark.implosion/files/il2cpp/Metadata/global-metadata.dat) -> decrypted ux0:data/implosion/global-metadata.dat
+[IMPL][INFO] mmap(fd=5, len=7647232 B, off=0) -> 0x82834000 (read 7647076 B)
+[IMPL][INFO] [JNI] FindClass("android/os/Process") -> 0x812875c8
+[IMPL][INFO] [JNI] FindClass("android/hardware/display/DisplayManager") -> 0x81287648
+[IMPL][INFO] [JNI] FindClass("android/view/Display") -> 0x812876c8
+[IMPL][INFO] [JNI] FindClass("android/os/Build") -> 0x81287748
+[IMPL][INFO] [JNI] FindClass("android/util/DisplayMetrics") -> 0x812877c8
+[IMPL][INFO] [JNI] FindClass("android/net/Uri") -> 0x81287848
+[IMPL][INFO] [JNI] FindClass("java/lang/ClassCastException") -> 0x812878c8
+[IMPL][INFO] [JNI] FindClass("android/view/View$OnApplyWindowInsetsListener") -> 0x81287948
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x837c2aa0)
+[IMPL][INFO] [JNI] FindClass("android/view/View$OnLayoutChangeListener") -> 0x812879c8
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x837c2ad4)
+[IMPL][INFO] [JNI] FindClass("android/view/Window") -> 0x81287a48
+[IMPL][INFO] [JNI] FindClass("android/view/View") -> 0x81287ac8
+[IMPL][INFO] [JNI] FindClass("android/view/WindowInsets") -> 0x81287b48
+[IMPL][WARN] [JNI] GetMethodID UNMAPPED: class=android/view/WindowInsets method=getDisplayCutout ()Landroid/view/DisplayCutout;
+[IMPL][INFO] [JNI] FindClass("android/view/WindowManager$LayoutParams") -> 0x81287bc8
+[IMPL][INFO] [JNI] FindClass("android/content/pm/ActivityInfo") -> 0x81287c48
+[IMPL][INFO] [EGL] eglGetDisplay(0x0)
+[IMPL][INFO] [EGL] eglInitialize(0x5050)
+[IMPL][INFO] [EGL] eglCreateContext(share=0x0)
+[IMPL][INFO] [EGL] eglGetDisplay(0x0)
+[IMPL][INFO] [EGL] eglInitialize(0x5050)
+[IMPL][INFO] [EGL] eglGetDisplay(0x0)
+[IMPL][INFO] [EGL] eglInitialize(0x5050)
+[IMPL][INFO] [EGL] eglGetDisplay(0x0)
+[IMPL][INFO] [NDK] ANativeWindow_setBuffersGeometry(0x0, fmt=1) -> active=960x544
+[IMPL][INFO] [EGL] eglCreateWindowSurface(win=0x81146ed0)
+[IMPL][INFO] [EGL] eglCreateContext(share=0x0)
+[IMPL][INFO] dlopen("libGLESv2.so", 0x0)
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glTexImage2DMultisample") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix2x3fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix3x2fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix2x4fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix4x2fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix3x4fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniformMatrix4x3fv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniform1uiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniform2uiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniform3uiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glProgramUniform4uiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glBindImageTexture") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glDispatchCompute") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glDispatchComputeIndirect") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glGetProgramInterfaceiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glGetProgramResourceName") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glGetProgramResourceiv") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glDrawArraysIndirect") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glDrawElementsIndirect") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glMemoryBarrier") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glTexImage2DMultisample") -> NULL
+[IMPL][WARN] [EGL] UNRESOLVED glProc("glTexStorage2DMultisample") -> NULL
+[IMPL][AND-D] [Unity]  GL_OES_compressed_ETC1_RGB8_texture GL_OES_depth24 GL_OES_packed_depth_stencil GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_OES_texture_npot GL_OES_vertex_half_float GL_OES_vertex_array_object GL_EXT_texture_filter_anisotropic GL_EXT_discard_framebuffer GL_EXT_texture_rg GL_KHR_texture_compression_astc_ldr
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abilist) -> "armeabi-v7a,armeabi"
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abi) -> "armeabi-v7a"
+[IMPL][DBG ] __system_property_get(ro.product.cpu.abi2) -> ""
+[IMPL][INFO] [GL] glFramebufferTexture2D(t=0x8d40, att=0x8ce0, tex=1, lvl=0)
+[IMPL][INFO] [LOADPROF] 1s(sub) swap=0 block=0.0ms obb=1.64MB(r=8018 avg=0.2KB io=0.0ms seek=0 open=0 hit=8018/8018) tex=1(tot=0.5ms ds_cpu=0.0ms ds=0 mip=0/0 astc=0/0) shd=0(0.0ms) drw=0
+[IMPL][INFO] [JNI] FindClass("android/media/AudioManager") -> 0x81287cc8
+[IMPL][INFO] [JNI] FindClass("java/lang/Integer") -> 0x81287d48
+[IMPL][INFO] [JNI] FindClass("org/fmod/FMODAudioDevice") -> 0x81287dc8
+[IMPL][INFO] [JNI] RegisterNatives(clazz=0x81287dc8, count=3)
+[IMPL][INFO]   native[0]: fmodGetInfo (I)I -> 0x92eb9ddc
+[IMPL][INFO]   native[1]: fmodProcess (Ljava/nio/ByteBuffer;)I -> 0x92eb9ec4
+[IMPL][INFO]   native[2]: fmodProcessMicData (Ljava/nio/ByteBuffer;I)I -> 0x92eb9f54
+[IMPL][INFO] [AUDIO] new org/fmod/FMODAudioDevice()
+[IMPL][INFO] [AUDIO] fmodGetInfo(0..5) = [24000, 512, 4, 1, 2, -1]
+[IMPL][INFO] [AUDIO] sceAudioOutOpenPort OK: port=1, rate=24000 Hz, grain=512 stereo S16LE
+[IMPL][INFO] [AUDIO] FMOD Vita audio thread started (port=1, rate=24000 Hz, grain=512 frames, buf=2048 B)
+[IMPL][INFO] [AUDIO] blocks=1 nonzero=0 peak=0 rms=0 rc=0
+[IMPL][AND-W] [Unity] OnLevelWasLoaded was found on DOTweenComponent
+This message has been deprecated and will be removed in a later version of Unity.
+Add a delegate to SceneManager.sceneLoaded instead to get notifications after scene loading has completed
+ 
+(Filename:  Line: 356)
+[IMPL][AND-W] [Unity] OnLevelWasLoaded was found on LineManager
+This message has been deprecated and will be removed in a later version of Unity.
+Add a delegate to SceneManager.sceneLoaded instead to get notifications after scene loading has completed
+ 
+(Filename:  Line: 356)
+[IMPL][WARN] fopen(/storage/emulated/0/Android/data/com.rayark.implosion/files/Unity/1025e914-9f97-4697-9acf-fc6e2917ec60/PerformanceReporting/active_report -> ux0:data/implosion/files/Unity/1025e914-9f97-4697-9acf-fc6e2917ec60/PerformanceReporting/active_report, rb) failed
+[IMPL][INFO] [JNI] FindClass("android/view/InputDevice") -> 0x81287e48
+[IMPL][INFO] [JNI] FindClass("android/hardware/input/InputManager$InputDeviceListener") -> 0x81287ec8
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x846eae90)
+[IMPL][INFO] [JNI] FindClass("android/hardware/input/InputManager") -> 0x81287f48
+[IMPL][INFO] nativeRender frame=1 ret=1
+[IMPL][INFO] [JNI] FindClass("android/media/MediaRouter") -> 0x81287fc8
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] [JNI] FindClass("android/provider/Settings$Secure") -> 0x81288048
+[IMPL][INFO] [JNI] FindClass("java/util/Locale") -> 0x812880c8
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] [JNI] FindClass("com/coresdk/iapnative/core/utility/AN_Logger") -> 0x81288148
+[IMPL][INFO] [JNI] FindClass("android/os/Handler$Callback") -> 0x812881c8
+[IMPL][INFO] [JNI] FindClass("android/view/Choreographer$FrameCallback") -> 0x81288248
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x84fe4110)
+[IMPL][INFO] [JNI] FindClass("android/os/HandlerThread") -> 0x812882c8
+[IMPL][INFO] [JNI] FindClass("java/lang/Thread") -> 0x81288348
+[IMPL][INFO] [JNI] FindClass("android/os/Message") -> 0x812883c8
+[IMPL][INFO] [JNI] HandlerThread dispatching handleMessage(what=0, ptr=0x84fe4110, mid=0x82)
+[IMPL][INFO] [JNI] FindClass("android/view/Choreographer") -> 0x81288448
+[IMPL][INFO] [JNI] FindClass("java/lang/Boolean") -> 0x812884c8
+[IMPL][INFO] [JNI] HandlerThread handleMessage(what=0) returned
+[IMPL][INFO] [JNI] FindClass("android/os/PowerManager") -> 0x81288548
+[IMPL][INFO] [JNI] IsInstanceOf(obj=0x81148908, class="android/os/PowerManager") -> FALSE
+[IMPL][INFO] [JNI] HandlerThread dispatching handleMessage(what=1, ptr=0x84fe4110, mid=0x82)
+[IMPL][INFO] [JNI] HandlerThread handleMessage(what=1) returned
+[IMPL][INFO] [JNI] ClassLoader.findLibrary("FirebaseCppApp-6_8_0") -> "/data/app/lib/libFirebaseCppApp-6_8_0.so"
+[IMPL][INFO] [JNI] FindClass("java/lang/System") -> 0x812885c8
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [FIREBASE] stub dlsym("UnitySetGraphicsDevice") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityGetAudioEffectDefinitions") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginLoad") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginUnload") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderingExtEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderingExtQuery") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityShaderCompilerExtEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnitySetEventQueue") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [FIREBASE] stub dlsym("SWIGRegisterExceptionCallbacks_AppUtil") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [FIREBASE] stub dlsym("UnitySetGraphicsDevice") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityGetAudioEffectDefinitions") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginLoad") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginUnload") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderingExtEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderingExtQuery") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityShaderCompilerExtEvent") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [FIREBASE] stub dlsym("SWIGRegisterExceptionArgumentCallbacks_AppUtil") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [FIREBASE] stub dlsym("UnitySetGraphicsDevice") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderEvent") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityGetAudioEffectDefinitions") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginLoad") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityPluginUnload") -> ret0
+[IMPL][INFO] [FIREBASE] stub dlsym("UnityRenderingExtEvent") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IAnalytics
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [LOADPROF] 1s(obb) swap=0 block=0.0ms obb=1.85MB(r=8025 avg=0.2KB io=0.5ms seek=1 open=0 hit=8025/8028) tex=26(tot=2.1ms ds_cpu=0.0ms ds=0 mip=0/0 astc=0/0) shd=0(0.0ms) drw=0
+[IMPL][AND-W] [Unity] The referenced script on this Behaviour (Game Object 'GAv3') is missing!
+ 
+(Filename:  Line: 294)
+[IMPL][AND-W] [Unity] The referenced script on this Behaviour (Game Object '<null>') is missing!
+ 
+(Filename:  Line: 294)
+[IMPL][AND-W] [Unity] The referenced script on this Behaviour (Game Object 'GAv3') is missing! (repeat #2)
+[IMPL][AND-W] [Unity] The referenced script on this Behaviour (Game Object 'GAv3') is missing! (repeat #3)
+[IMPL][AND-I] [Unity] True
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IFontStabilizer
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] True (repeat #2)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IQualityManager
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [QUALITY] PlayerPrefs.GetInt("QUALITY_SETTINGS", def=1) -> 1 (Medium, saved)
+[IMPL][INFO] [QUALITY] PlayerPrefs.SetInt("QUALITY_SETTINGS", 1 -> Medium)
+[IMPL][AND-I] [Unity] True (repeat #3)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libFirebaseCppApp-6_8_0.so") -> DL_HANDLE_FIREBASE (offline SDK shim)
+[IMPL][INFO] [GL] glViewport(0, 0, 960, 544)
+[IMPL][INFO] [JNI] FindClass("android/hardware/display/DisplayManager$DisplayListener") -> 0x81288648
+[IMPL][INFO] [JNI] newInterfaceProxy(ptr=0x84735a50)
+[IMPL][INFO] [GL] glShaderSource #1 (shader=3, type=0x8b31, translated=1, len=448)
+[IMPL][INFO] [GL] glCompileShader #1 (shader=3) OK
+[IMPL][INFO] [GL] glShaderSource #2 (shader=4, type=0x8b30, translated=1, len=439)
+[IMPL][INFO] [GL] glCompileShader #2 (shader=4) OK
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=2, idx=0, "vertex")
+[IMPL][INFO] [SHADER] link #1 (prog=2) dt=3.1ms (HIT, hits=1, misses=0, total=3.1ms)
+[IMPL][INFO] [GL] glLinkProgram #1 (prog=2) OK (attached=2)
+[IMPL][INFO] [EGL] eglSwapBuffers #1 (shaders=2, progs=1, draws=1)
+[IMPL][INFO] [SHADER] Boot-to-frame1 summary: progs=1 hits=1 misses=0 shader_ms=3.1 boot_ms=3751.6
+[IMPL][WARN] fopen(/system/app/Superuser.apk -> /system/app/Superuser.apk, rb) failed
+[IMPL][INFO] [NDK] ANativeWindow_setBuffersGeometry(960x544, fmt=1) -> active=960x544
+[IMPL][INFO] [EGL] eglCreateWindowSurface(win=0x81146ed0)
+[IMPL][INFO] [GL] glViewport(0, 0, 960, 544)
+[IMPL][INFO] [GL] glShaderSource #3 (shader=5, type=0x8b31, translated=1, len=999)
+[IMPL][INFO] [GL] glCompileShader #3 (shader=5) OK
+[IMPL][INFO] [GL] glShaderSource #4 (shader=6, type=0x8b30, translated=1, len=363)
+[IMPL][INFO] [GL] glCompileShader #4 (shader=6) OK
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=3, idx=0, "in_POSITION0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=3, idx=1, "in_COLOR0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=3, idx=2, "in_TEXCOORD0")
+[IMPL][INFO] [SHADER] link #2 (prog=3) dt=0.3ms (HIT, hits=2, misses=0, total=3.4ms)
+[IMPL][INFO] [GL] glLinkProgram #2 (prog=3) OK (attached=2)
+[IMPL][INFO] [LOAD-UI] Showing loading overlay (transition swap=10, empty=0, drw=2, obb=3MB)
+[IMPL][INFO] [LOADPROF] 1s(swap) swap=49 block=108.8ms obb=0.01MB(r=8 avg=1.6KB io=0.4ms seek=3 open=0 hit=5/8) tex=0(tot=0.0ms ds_cpu=0.0ms ds=0 mip=0/0 astc=0/0) shd=2(3.4ms) drw=2
+[IMPL][INFO] [LOADPROF] 1s(swap) swap=110 block=13.3ms obb=0.00MB(r=0 avg=0.0KB io=0.0ms seek=0 open=0 hit=0/0) tex=0(tot=0.0ms ds_cpu=0.0ms ds=0 mip=0/0 astc=0/0) shd=0(0.0ms) drw=2
+[IMPL][INFO] [PERF] swap=118 res=960x544 fps=58.1 avg=17.2ms max=108.8ms drw/f=2 rebased=0(hit=233,dyn=0,miss=1,ebo=0KB) shd_miss=0 sys_lpddr=52MB sys_cdram=32MB vgl_ram=2031MB vgl_vram=2031MB heap_used=49MB heap_free=0MB tex_ds=0(1041KB_saved)
+[IMPL][INFO] [VRAM] change vgl_vram=2031MB vgl_ram=2031MB | tracked=1.6MB (2d=0.6MB/15 ds=0.0MB/0 mip=0.0MB/0 cube=0.0MB/2 comp=0.0MB/0 rt=1.0MB/1 vid=0.0MB/0 buf=0.0MB)
+[IMPL][INFO] [VRAM-TOP] t1(rt,960x544,m1,0x8d62,1020KB) t21(2d,470x249,m1,0x8058,459KB)
+[IMPL][INFO] [LOADPROF] 1s(swap) swap=171 block=8.3ms obb=0.00MB(r=0 avg=0.0KB io=0.0ms seek=0 open=0 hit=0/0) tex=0(tot=0.0ms ds_cpu=0.0ms ds=0 mip=0/0 astc=0/0) shd=0(0.0ms) drw=2
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=25 1024x991 (lvls=1 ifmt=0x8058) -> 512x495 (saved_total=4015 KB)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=26 1024x512 (lvls=1 ifmt=0x8058) -> 512x256 (saved_total=5551 KB)
+[IMPL][INFO] [ASTC-TEX] #1 tex=27 fmt=0x93b4(6x6) 1024x512(lvl=0)->512x256 RGBA8 dt=35.1ms (DECODE)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=28 1024x948 (lvls=1 ifmt=0x8058) -> 512x474 (saved_total=9931 KB)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=30 2048x2048 (lvls=1 ifmt=0x8058) -> 512x512 (saved_total=25291 KB)
+[IMPL][INFO] [ASTC-TEX] #2 tex=31 fmt=0x93b4(6x6) 256x128(lvl=0)->256x128 RGBA8 dt=1.6ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #3 tex=32 fmt=0x93b4(6x6) 2048x1024(lvl=0)->512x256 RGBA8 dt=1.4ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #4 tex=33 fmt=0x93b4(6x6) 328x312(lvl=0)->328x312 RGBA8 dt=7.2ms (DECODE)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=34 1024x512 (lvls=11 ifmt=0x8051->565) -> 512x256 (saved_total=35446 KB)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=35 1024x790 (lvls=1 ifmt=0x8058) -> 512x395 (saved_total=37816 KB)
+[IMPL][INFO] [ASTC-TEX] #5 tex=36 fmt=0x93b4(6x6) 512x256(lvl=0)->512x256 RGBA8 dt=6.2ms (DECODE)
+[IMPL][INFO] [MEM-TEX] CompressedTexImage2D #1: fmt=0x9274->0x8d64 1024x1024 lvl=0 sz=524288
+[IMPL][INFO] [ASTC-TEX] #6 tex=40 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.9ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #7 tex=41 fmt=0x93b4(6x6) 512x256(lvl=1)->512x256 RGB565 dt=10.2ms (DECODE+MIPSK)
+[IMPL][INFO] [ASTC-TEX] #8 tex=42 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=1.1ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #9 tex=43 fmt=0x93b0(4x4) 24x893(lvl=0)->24x893 RGBA8 dt=0.2ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #10 tex=44 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.8ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #11 tex=45 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.8ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #12 tex=46 fmt=0x93b4(6x6) 512x1024(lvl=0)->256x512 RGBA8 dt=9.4ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #13 tex=49 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.8ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #14 tex=50 fmt=0x93b0(4x4) 226x123(lvl=0)->226x123 RGBA8 dt=1.9ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #15 tex=51 fmt=0x93b4(6x6) 512x256(lvl=1)->512x256 RGB565 dt=8.9ms (DECODE+MIPSK)
+[IMPL][INFO] [ASTC-TEX] #16 tex=52 fmt=0x93b0(4x4) 512x512(lvl=0)->512x512 RGBA8 dt=21.6ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #17 tex=53 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.8ms (CACHE-HIT)
+[IMPL][INFO] [ASTC-TEX] #18 tex=54 fmt=0x93b0(4x4) 207x84(lvl=0)->207x84 RGBA8 dt=0.7ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #19 tex=56 fmt=0x93b0(4x4) 179x92(lvl=0)->179x92 RGBA8 dt=1.1ms (DECODE)
+[IMPL][INFO] [ASTC-TEX] #20 tex=57 fmt=0x93b4(6x6) 1024x1024(lvl=0)->512x512 RGBA8 dt=0.9ms (CACHE-HIT)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=60 1024x576 (lvls=1 ifmt=0x8051) -> 512x288 (saved_total=69240 KB)
+[IMPL][INFO] [MEM-TEX] TexStorage2D downscaled tex=65 1024x376 (lvls=1 ifmt=0x8058) -> 512x188 (saved_total=79584 KB)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IGameData
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IGameConfig
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IUserDataManager
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> ILocalStorageSaveManager
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ~~~~~~~~~~~~~~Reading with New savedata format already!!!!!~~~~~~~~~~~~~~
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> ISocialManager
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION Start Menu: Achievement Manager Load
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Login
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Logging in
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : Logging in
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Timer = 0.018744
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [LOADPROF] 1s(sub) swap=180 block=909.4ms obb=70.44MB(r=799 avg=90.3KB io=28.9ms seek=85 open=0 hit=1104/1616) tex=90(tot=266.7ms ds_cpu=129.9ms ds=23 mip=3/3 astc=21/37) shd=0(0.0ms) drw=0
+[IMPL][INFO] [GL] glShaderSource #5 (shader=7, type=0x8b31, translated=1, len=989)
+[IMPL][INFO] [GL] glCompileShader #5 (shader=7) OK
+[IMPL][INFO] [GL] glShaderSource #6 (shader=8, type=0x8b30, translated=1, len=427)
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=4, idx=0, "in_POSITION0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=4, idx=1, "in_COLOR0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=4, idx=2, "in_TEXCOORD0")
+[IMPL][INFO] [SHADER] link #3 (prog=4) dt=0.4ms (HIT, hits=3, misses=0, total=3.8ms)
+[IMPL][INFO] [GL] glLinkProgram #3 (prog=4) OK (attached=2)
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=5, idx=0, "in_POSITION0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=5, idx=1, "in_COLOR0")
+[IMPL][INFO] [GL] Replay BindAttribLocation(prog=5, idx=2, "in_TEXCOORD0")
+[IMPL][INFO] [SHADER] link #4 (prog=5) dt=0.2ms (HIT, hits=4, misses=0, total=4.0ms)
+[IMPL][INFO] [GL] glLinkProgram #4 (prog=5) OK (attached=2)
+[IMPL][INFO] [JNI] FindClass("com/google/android/gms/games/Games") -> 0x812886c8
+[IMPL][AND-I] [Unity] Starting Auth with token client.
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [AUDIO] First non-silent FMOD PCM block #254! peak=144 rms=54 rc=0
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Timer = 0.07874399
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [PERF] swap=182 res=960x544 fps=31.9 avg=31.4ms max=946.4ms drw/f=2 rebased=0(hit=127,dyn=0,miss=7,ebo=0KB) shd_miss=0 sys_lpddr=52MB sys_cdram=32MB vgl_ram=4088MB vgl_vram=4088MB heap_used=49MB heap_free=0MB tex_ds=33(107232KB_saved)
+[IMPL][INFO] [VRAM] change vgl_vram=4088MB vgl_ram=4088MB | tracked=36.3MB (2d=7.4MB/42 ds=27.3MB/33 mip=0.0MB/0 cube=0.0MB/2 comp=0.5MB/1 rt=1.0MB/1 vid=0.0MB/0 buf=0.1MB)
+[IMPL][INFO] [VRAM-TOP] t30(ds,512x512,m1,0x8058,1024KB) t40(ds,512x512,m1,0x93b4,1024KB) t42(ds,512x512,m1,0x93b4,1024KB) t44(ds,512x512,m1,0x93b4,1024KB) t45(ds,512x512,m1,0x93b4,1024KB) t49(ds,512x512,m1,0x93b4,1024KB) t52(2d,512x512,m1,0x93b0,1024KB) t53(ds,512x512,m1,0x93b4,1024KB)
+[IMPL][AND-W] [Unity] !!! [Play Games Plugin DLL] 11/27/26 15:33:15 +00:00 WARNING: Creating new PlayGamesPlatform
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity]  [Play Games Plugin DLL] 11/27/26 15:33:15 +00:00 DEBUG: Activating PlayGamesPlatform.
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity]  [Play Games Plugin DLL] 11/27/26 15:33:15 +00:00 DEBUG: PlayGamesPlatform activated: GooglePlayGames.PlayGamesPlatform
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity]  [Play Games Plugin DLL] 11/27/26 15:33:15 +00:00 DEBUG: Creating platform-specific Play Games client.
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity]  [Play Games Plugin DLL] 11/27/26 15:33:15 +00:00 DEBUG: Creating Android IPlayGamesClient Client
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [JNI] FindClass("com/google/games/bridge/HelperFragment") -> 0x81288748
+[IMPL][INFO] [GPG] HelperFragment.fetchToken[A]() -> offline PendingResult (SIGN_IN_REQUIRED)
+[IMPL][INFO] [JNI] FindClass("com/google/android/gms/common/api/ResultCallback") -> 0x812887c8
+[IMPL][INFO] [GPG] setResultCallback -> invoking onResult(SIGN_IN_REQUIRED=4) on proxy handle=25612 (dt=1.59ms)
+[IMPL][INFO] [GPG] TokenResult.getStatusCode() -> 4 (CommonStatusCodes.SIGN_IN_REQUIRED)
+[IMPL][AND-I] [Unity] Returning an error code.
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [JNI] ClassLoader.findLibrary("BlueDoveMediaRender") -> "/data/app/lib/libBlueDoveMediaRender.so"
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so") -> DL_HANDLE_BLUEDOVE (video shim)
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnitySetGraphicsDevice") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityRenderEvent") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityGetAudioEffectDefinitions") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityPluginLoad") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityPluginUnload") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityRenderingExtEvent") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityRenderingExtQuery") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnityShaderCompilerExtEvent") -> ret0
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnitySetEventQueue") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so") -> DL_HANDLE_BLUEDOVE (video shim)
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender InitNDK()
+[IMPL][INFO] [JNI] FindClass("com/EasyMovieTexture/EasyMovieTexture") -> 0x81288848
+[IMPL][INFO] [VIDEO] new EasyMovieTexture() -> slot id=1 (0x81233b80)
+[IMPL][INFO] [VIDEO] InitNative(obj=0x81233b80) -> id=1
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so", 0x0)
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so") -> DL_HANDLE_BLUEDOVE (video shim)
+[IMPL][INFO] [VIDEO] BlueDoveMediaRender stub dlsym("UnitySetGraphicsDevice") -> ret0
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so", 0x1)
+[IMPL][INFO] dlopen("/data/app/lib/libBlueDoveMediaRender.so") -> DL_HANDLE_BLUEDOVE (video shim)
+[IMPL][INFO] [VIDEO] SetSplitOBB(true, "/storage/emulated/0/Android/obb/com.rayark.implosion/main.200463000.com.rayark.implosion.obb")
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Timer = 0.09539299
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Login Callback
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][INFO] [VIDEO] NDK_SetFileName(id=1, "movie/titlescreen.mp4")
+[IMPL][INFO] [VIDEO] Load(id=1, file="movie/titlescreen.mp4" -> rel="movie/titlescreen.mp4", title_bg=1)
+[IMPL][INFO] [SAVE] Persisted 15 PlayerPrefs entries to ux0:data/implosion/files/playerprefs.ini
+[IMPL][AND-I] [Unity] IMPLOSION SocialManager: Login Failed
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION Start Menu: UserData Manager Initialize
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION Start Menu: Initializing cloud save with social manager enabled
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION Start Menu: SocialManger login failed, disable cloud save if it is enabled
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] ESQ_DEV_RES : _LoadDefaultService -> IIAPManager
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[IMPL][AND-I] [Unity] IMPLOSION UserDataManager: Load Local, Update metadata
+ 
+(Filename: ./Runtime/Export/Debug.bindings.h Line: 45)
+[I

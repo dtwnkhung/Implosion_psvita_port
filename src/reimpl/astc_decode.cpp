@@ -415,11 +415,28 @@ extern "C" void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, 
         size_t base = (size_t)y * (size_t)w;
         for (int x = 0; x < w; x++) {
             size_t i = base + (size_t)x;
+            int r0 = (int)rgba[i * 4u + 0u];
+            int g0 = (int)rgba[i * 4u + 1u];
+            int b0 = (int)rgba[i * 4u + 2u];
+            int maxc = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+            int minc = r0 < g0 ? (r0 < b0 ? r0 : b0) : (g0 < b0 ? g0 : b0);
+            if (maxc <= 5) {
+                rgb565[i] = 0u;
+                continue;
+            }
             int drb = row_rb[x & 3];
+            if (maxc < 24 && (maxc - minc) <= 4) {
+                int lum = (r0 + g0 * 2 + b0 + 2) >> 2;
+                int q = lum + drb;
+                q = (q < 0) ? 0 : (q > 255 ? 255 : q);
+                int q5 = q & 0xF8;
+                rgb565[i] = (uint16_t)(((uint16_t)q5 << 8) | ((uint16_t)q5 << 3) | (uint16_t)(q5 >> 3));
+                continue;
+            }
             int dg  = row_g[x & 3];
-            int r = (int)rgba[i * 4u + 0u] + drb;
-            int g = (int)rgba[i * 4u + 1u] + dg;
-            int b = (int)rgba[i * 4u + 2u] + drb;
+            int r = r0 + drb;
+            int g = g0 + dg;
+            int b = b0 + drb;
             r = (r < 0) ? 0 : (r > 255 ? 255 : r);
             g = (g < 0) ? 0 : (g > 255 ? 255 : g);
             b = (b < 0) ? 0 : (b > 255 ? 255 : b);

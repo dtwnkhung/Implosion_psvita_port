@@ -1,0 +1,33 @@
+# Dark stage visual check: C1-1 (L01S01 First Touchdown)
+touch M+65  M+75   480 380
+touch M+165 M+175  28  143
+touch M+275 M+285  200 130
+touch M+345 M+355  380 260
+touch M+400 M+420  850 440
+touch M+565 M+575  720 460
+touch M+625 M+635  720 460
+
+# Skip intro cutscene/dialogue (L01S01 also has video + dialog!)
+btn M+880  M+890  CROSS
+touch M+920 M+930 480 272
+btn M+960  M+970  CROSS
+btn M+1000 M+1010 CROSS
+btn M+1040 M+1050 CROSS
+btn M+1080 M+1090 CROSS
+btn M+1120 M+1130 CROSS
+btn M+1160 M+1170 CROSS
+btn M+1200 M+1210 CROSS
+
+cap M+1240 c1_1_start
+stick M+1250 M+1320 200 70 128 128
+btn M+1330 M+1340 SQUARE
+btn M+1355 M+1365 SQUARE
+btn M+1380 M+1390 TRIANGLE
+cap M+1410 c1_1_combat1
+stick M+1420 M+1490 200 70 128 128
+btn M+1500 M+1510 CIRCLE
+cap M+1530 c1_1_combat2
+btn M+1550 M+1560 SQUARE
+btn M+1575 M+1585 SQUARE
+cap M+1610 c1_1_combat3
+quit M+1640

@@ -37,35 +37,179 @@ def dos_time_date(dt):
     return dos_time, dos_date
 
 
-def verify_donor_entry(zf_donor, donor_map, src_info):
-    """Return (bytes_or_None, stream_flag) iff donor entry matches size & CRC-32 100%."""
+UNITY_2018_VSTR = b"2018.4.14f1\x00"
+UNITY_2019_VSTR = b"2019.4.40f1\x00"
+
+
+def _parse_unity_sf_header(data: bytes):
+    """Parse stripped SerializedFile type/object/script tables (ver >= 17, enableTypeTree == 0)."""
+    if len(data) < 48 or data[20:32] not in (UNITY_2018_VSTR, UNITY_2019_VSTR):
+        return None
+    meta_sz, file_sz, ver, data_off = struct.unpack(">IIII", data[:16])
+    if ver not in (17, 21) or file_sz != len(data):
+        return None
+    if data[36] != 0:  # enableTypeTree must be 0
+        return None
+    ntypes = struct.unpack("<i", data[37:41])[0]
+    if ntypes <= 0 or ntypes > 64:
+        return None
+    p = 41
+    types = []
+    for _ in range(ntypes):
+        if p + 7 > len(data):
+            return None
+        cid = struct.unpack("<i", data[p:p + 4])[0]
+        p += 7
+        sh_off = None
+        if (ver >= 17 and cid == 114) or cid < 0:
+            sh_off = p
+            p += 16
+        th_off = p
+        p += 16
+        if p > len(data):
+            return None
+        types.append((cid, sh_off, th_off))
+    if p + 4 > len(data):
+        return None
+    obj_count = struct.unpack("<i", data[p:p + 4])[0]
+    p += 4
+    p = (p + 3) & ~3
+    objs = []
+    for _ in range(obj_count):
+        if p + 20 > len(data):
+            return None
+        pid, bstart, bsize, tidx = struct.unpack("<qIII", data[p:p + 20])
+        p += 20
+        if tidx >= len(types):
+            return None
+        objs.append((pid, data_off + bstart, bsize, tidx, types[tidx][0]))
+    if p + 4 > len(data):
+        return None
+    sc_off = p
+    sc_cnt = struct.unpack("<i", data[p:p + 4])[0]
+    q = p + 4
+    if sc_cnt < 0 or q + sc_cnt * 12 > len(data):
+        return None
+    scripts = [struct.unpack("<iq", data[q + 12 * i:q + 12 * i + 12]) for i in range(sc_cnt)]
+    return meta_sz, ver, data_off, types, objs, sc_off, scripts
+
+
+def build_donor_compat_tables(zf_src, zf_donor, infos, donor_map):
+    """Learn Unity 2019.4.40f1 -> 2018.4.14f1 oldTypeHash / scriptHash / MonoScript PID maps from healthy entries."""
+    th_map = {}
+    sh_map = {}
+    pid_map = {}
+    for info in infos:
+        fn = info.filename
+        if not fn.startswith("assets/bin/Data/") or "." in fn or "/" in fn[16:]:
+            continue
+        if info.file_size < 48 or info.file_size > 150000:
+            continue
+        di = donor_map.get(fn)
+        if di is None or di.file_size != info.file_size:
+            continue
+        try:
+            d_src = zf_src.read(info)
+            d_don = zf_donor.read(di)
+        except Exception:
+            continue
+        if (zlib.crc32(d_src) & 0xFFFFFFFF) != info.CRC:
+            continue
+        p_src = _parse_unity_sf_header(d_src)
+        p_don = _parse_unity_sf_header(d_don)
+        if p_src is None or p_don is None:
+            continue
+        _, v_src, _, t_src, _, _, sc_src = p_src
+        _, v_don, _, t_don, _, _, sc_don = p_don
+        if v_src != 17 or v_don != 21 or len(t_src) != len(t_don):
+            continue
+        for (c1, sh1, th1), (c2, sh2, th2) in zip(t_src, t_don):
+            if c1 == c2:
+                if sh1 is not None and sh2 is not None:
+                    sh_map[d_don[sh2:sh2 + 16]] = d_src[sh1:sh1 + 16]
+                th_map[(c2, d_don[th2:th2 + 16])] = d_src[th1:th1 + 16]
+        if len(sc_src) == len(sc_don):
+            for (f1, pid1), (f2, pid2) in zip(sc_src, sc_don):
+                if f1 == 1 and f2 == 1:
+                    pid_map[pid2] = pid1
+    return th_map, sh_map, pid_map
+
+
+def convert_donor_unity2019_to_2018(data: bytes, compat_tables):
+    """Downgrade Unity 2019.4.40f1 SerializedFile header/hashes/MonoScript PIDs to 2018.4.14f1."""
+    parsed = _parse_unity_sf_header(data)
+    if parsed is None:
+        return None, None
+    meta_sz, ver, _, types, objs, sc_off, scripts = parsed
+    if ver != 21 or data[20:32] != UNITY_2019_VSTR:
+        return None, None
+    th_map, sh_map, pid_map = compat_tables
+    out = bytearray(data)
+    struct.pack_into(">I", out, 0, meta_sz - 4)
+    struct.pack_into(">I", out, 8, 17)
+    out[20:32] = UNITY_2018_VSTR
+    for cid, sh_off, th_off in types:
+        if sh_off is not None:
+            s11 = bytes(out[sh_off:sh_off + 16])
+            if s11 in sh_map:
+                out[sh_off:sh_off + 16] = sh_map[s11]
+        h11 = bytes(out[th_off:th_off + 16])
+        if (cid, h11) in th_map:
+            out[th_off:th_off + 16] = th_map[(cid, h11)]
+    q = sc_off + 4
+    for fidx, pid in scripts:
+        if fidx == 1 and pid in pid_map:
+            struct.pack_into("<q", out, q + 4, pid_map[pid])
+        q += 12
+    for _, off, sz, _, cid in objs:
+        if cid == 114 and off + 28 <= len(out):
+            ofidx, opid = struct.unpack("<iq", out[off + 16:off + 28])
+            if ofidx == 1 and opid in pid_map:
+                struct.pack_into("<q", out, off + 20, pid_map[opid])
+    return bytes(out), [cid for cid, _, _ in types]
+
+
+def verify_donor_entry(zf_donor, donor_map, src_info, compat_tables=None):
+    """Return (bytes_or_zi, stream_flag, written_crc, match_mode) if donor entry is verified compatible."""
     if zf_donor is None or not donor_map:
         return None
     di = donor_map.get(src_info.filename)
-    if di is None:
-        return None
-    if di.file_size != src_info.file_size or di.CRC != src_info.CRC:
+    if di is None or di.file_size != src_info.file_size:
         return None
 
-    if di.file_size <= 8 * 1024 * 1024:
-        data = zf_donor.read(di)
-        crc = zlib.crc32(data) & 0xFFFFFFFF
-        if len(data) != src_info.file_size or crc != src_info.CRC:
+    if di.CRC == src_info.CRC:
+        if di.file_size <= 8 * 1024 * 1024:
+            data = zf_donor.read(di)
+            crc = zlib.crc32(data) & 0xFFFFFFFF
+            if len(data) != src_info.file_size or crc != src_info.CRC:
+                return None
+            return (data, False, src_info.CRC, "exact")
+
+        total_len = 0
+        crc_acc = 0
+        with zf_donor.open(di, "r") as df:
+            while True:
+                chunk = df.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                total_len += len(chunk)
+                crc_acc = zlib.crc32(chunk, crc_acc)
+        if total_len != src_info.file_size or (crc_acc & 0xFFFFFFFF) != src_info.CRC:
             return None
-        return (data, False)
+        return (di, True, src_info.CRC, "exact")
 
-    total_len = 0
-    crc_acc = 0
-    with zf_donor.open(di, "r") as df:
-        while True:
-            chunk = df.read(4 * 1024 * 1024)
-            if not chunk:
-                break
-            total_len += len(chunk)
-            crc_acc = zlib.crc32(chunk, crc_acc)
-    if total_len != src_info.file_size or (crc_acc & 0xFFFFFFFF) != src_info.CRC:
-        return None
-    return (di, True)
+    # Structural Unity 2019.4.40f1 -> 2018.4.14f1 recovery for omitted non-split serialized assets
+    if compat_tables is not None and ".split" not in src_info.filename and di.file_size <= 8 * 1024 * 1024:
+        raw = zf_donor.read(di)
+        conv, cids = convert_donor_unity2019_to_2018(raw, compat_tables)
+        if conv is not None and len(conv) == src_info.file_size:
+            conv_crc = zlib.crc32(conv) & 0xFFFFFFFF
+            if conv_crc == src_info.CRC:
+                return (conv, False, conv_crc, "converted 2019->2018 exact CRC-32")
+            # Standalone inline Texture2D (cid=28): metadata is bit-identical to 2018.4 once oldTypeHash is mapped
+            if cids == [28] and len(conv) >= 64 and conv[-12:] == b"\x00" * 12:
+                return (conv, False, conv_crc, f"converted 2019->2018 Texture2D (src_crc=0x{src_info.CRC:08x})")
+    return None
 
 
 def write_stored_from_donor(out, cur_off, name_bytes, flag_bits, dos_t, dos_d, src_info, donor_res, zf_donor, align):
@@ -76,17 +220,17 @@ def write_stored_from_donor(out, cur_off, name_bytes, flag_bits, dos_t, dos_d, s
     if cur_off + base_hdr_len + pad_len + payload_size > ZIP32_MAX:
         raise RuntimeError(f"Output exceeds 4 GiB ZIP32 limit at donor entry {src_info.filename}")
 
+    payload_obj, is_stream, out_crc, _ = donor_res
     lh_pos = cur_off
     out.write(struct.pack(
         "<IHHHHHIIIHH",
         LOCAL_FILE_HEADER_SIG, 20, flag_bits, 0, dos_t, dos_d,
-        src_info.CRC, payload_size, payload_size, len(name_bytes), pad_len
+        out_crc, payload_size, payload_size, len(name_bytes), pad_len
     ))
     out.write(name_bytes)
     if pad_len:
         out.write(local_extra)
 
-    payload_obj, is_stream = donor_res
     if not is_stream:
         out.write(payload_obj)
     else:
@@ -100,9 +244,9 @@ def write_stored_from_donor(out, cur_off, name_bytes, flag_bits, dos_t, dos_d, s
                 crc_acc = zlib.crc32(chunk, crc_acc)
                 out.write(chunk)
                 written += len(chunk)
-        if written != payload_size or (crc_acc & 0xFFFFFFFF) != src_info.CRC:
+        if written != payload_size or (crc_acc & 0xFFFFFFFF) != out_crc:
             raise RuntimeError(f"Donor stream mismatch during write for {src_info.filename}")
-    return lh_pos, src_info.CRC, payload_size
+    return lh_pos, out_crc, payload_size
 
 
 def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str = None, donor_path: str = None) -> int:
@@ -131,6 +275,13 @@ def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str
         with open(src_path, "rb") as raw_in, zipfile.ZipFile(src_path, "r") as zf_in, open(tmp_path, "wb", buffering=4 * 1024 * 1024) as out:
             infos = zf_in.infolist()
             total = len(infos)
+            compat_tables = None
+            if zf_donor is not None:
+                compat_tables = build_donor_compat_tables(zf_in, zf_donor, infos, donor_map)
+                print(
+                    f"[repack_obb] Donor 2019->2018 compat maps: "
+                    f"typeHashes={len(compat_tables[0])}, scriptHashes={len(compat_tables[1])}, monoScripts={len(compat_tables[2])}"
+                )
             print(f"[repack_obb] Reading {src_path} ({total} entries, align={align}B)...")
 
             cur_off = 0
@@ -141,7 +292,7 @@ def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str
 
                 def try_recover(reason_label: str) -> bool:
                     nonlocal cur_off
-                    donor_res = verify_donor_entry(zf_donor, donor_map, info)
+                    donor_res = verify_donor_entry(zf_donor, donor_map, info, compat_tables)
                     if donor_res is None:
                         skipped_corrupt.append((info.filename, reason_label))
                         return False
@@ -155,7 +306,7 @@ def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str
                     cur_off = out.tell()
                     recovered_from_donor.append((
                         info.filename,
-                        f"recovered from donor (replaced {reason_label}; sz={psz_d}, crc=0x{acrc_d:08x})"
+                        f"recovered from donor [{donor_res[3]}] (replaced {reason_label}; sz={psz_d}, crc=0x{acrc_d:08x})"
                     ))
                     return True
 
@@ -217,10 +368,10 @@ def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str
                     actual_crc = crc_acc & 0xFFFFFFFF
 
                     if actual_crc != info.CRC:
-                        donor_res = verify_donor_entry(zf_donor, donor_map, info)
+                        donor_res = verify_donor_entry(zf_donor, donor_map, info, compat_tables)
                         if donor_res is not None:
                             out.seek(data_start_pos)
-                            payload_obj, is_stream = donor_res
+                            payload_obj, is_stream, out_crc, mode = donor_res
                             d_crc = 0
                             d_written = 0
                             if not is_stream:
@@ -237,13 +388,18 @@ def repack_obb(src_path: str, dst_path: str, align: int = 4096, report_path: str
                                         out.write(chunk)
                                         d_written += len(chunk)
                                 d_crc &= 0xFFFFFFFF
-                            if d_written != payload_size or d_crc != info.CRC:
+                            if d_written != payload_size or d_crc != out_crc:
                                 raise RuntimeError(f"Donor overwrite CRC/size mismatch for {info.filename}")
+                            if d_crc != info.CRC:
+                                end_pos = out.tell()
+                                out.seek(lh_pos + 14)
+                                out.write(struct.pack("<I", d_crc))
+                                out.seek(end_pos)
                             recovered_from_donor.append((
                                 info.filename,
-                                f"recovered from donor (replaced STORED CRC mismatch src_actual=0x{actual_crc:08x}; sz={payload_size}, crc=0x{info.CRC:08x})"
+                                f"recovered from donor [{mode}] (replaced STORED CRC mismatch src_actual=0x{actual_crc:08x}; sz={payload_size}, crc=0x{d_crc:08x})"
                             ))
-                            actual_crc = info.CRC
+                            actual_crc = d_crc
                             ok_stor += 1
                         else:
                             raw_crc_mismatch.append((info.filename, f"STORED CRC mismatch (src=0x{info.CRC:08x}, actual=0x{actual_crc:08x}, sz={payload_size})"))

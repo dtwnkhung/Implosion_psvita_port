@@ -1782,10 +1782,21 @@ static inline uint16_t pack_rgb565_dither(uint8_t r, uint8_t g, uint8_t b, GLsiz
         { -1,  1, -2,  0 },
         {  2,  0,  1, -1 },
     };
+    int r0 = (int)r, g0 = (int)g, b0 = (int)b;
+    int maxc = r0 > g0 ? (r0 > b0 ? r0 : b0) : (g0 > b0 ? g0 : b0);
+    int minc = r0 < g0 ? (r0 < b0 ? r0 : b0) : (g0 < b0 ? g0 : b0);
+    if (maxc <= 5) return 0u;
     int xi = (int)(x & 3), yi = (int)(y & 3);
-    int rr = (int)r + bayer_rb[yi][xi];
-    int gg = (int)g + bayer_g[yi][xi];
-    int bb = (int)b + bayer_rb[yi][xi];
+    if (maxc < 24 && (maxc - minc) <= 4) {
+        int lum = (r0 + g0 * 2 + b0 + 2) >> 2;
+        int q = lum + bayer_rb[yi][xi];
+        q = (q < 0) ? 0 : (q > 255 ? 255 : q);
+        int q5 = q & 0xF8;
+        return (uint16_t)(((uint16_t)q5 << 8) | ((uint16_t)q5 << 3) | (uint16_t)(q5 >> 3));
+    }
+    int rr = r0 + bayer_rb[yi][xi];
+    int gg = g0 + bayer_g[yi][xi];
+    int bb = b0 + bayer_rb[yi][xi];
     rr = (rr < 0) ? 0 : (rr > 255 ? 255 : rr);
     gg = (gg < 0) ? 0 : (gg > 255 ? 255 : gg);
     bb = (bb < 0) ? 0 : (bb > 255 ? 255 : bb);
@@ -1919,12 +1930,15 @@ static int tex_compute_downscale_shift(GLsizei w, GLsizei h, GLsizei dim_cap) {
     return shift;
 }
 
-static int is_rgb565_target_ifmt(GLenum f, GLsizei levels) {
+static int is_rgb565_target_ifmt(GLenum f, GLsizei levels, GLsizei w, GLsizei h) {
     // Explicit 16-bit GL_RGB565 (including main screen RT) stays RGB565.
-    // Opaque 3D mipmapped assets (levels > 1) use Bayer-dithered RGB565 (2 B/px) so 512px textures
-    // fit safely within Vita CDRAM, while single-level UI/portraits (levels <= 1) keep 32-bit RGBA8.
+    // Opaque 3D mipmapped sRGB assets > 128px use Bayer-dithered RGB565 (2 B/px) so 512px textures
+    // fit safely within Vita CDRAM; tiny (<=128px) FX/LUTs and single-level UI stay 32-bit RGBA8.
     if (f == 0x8D62 /* GL_RGB565 */) return 1;
-    if (levels > 1 && (f == GL_RGB || f == 0x8051 /* GL_RGB8 */ || f == 0x8C41 /* GL_SRGB8 */)) return 1;
+    if (levels > 1 && (w > 128 || h > 128) &&
+        (f == GL_RGB || f == 0x8051 /* GL_RGB8 */ || f == 0x8C41 /* GL_SRGB8 */)) {
+        return 1;
+    }
     return 0;
 }
 
@@ -2005,7 +2019,7 @@ static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w
         g_tex_is_astc[g_bound_tex_2d] = 0;
         g_tex_downscaled[g_bound_tex_2d] = 0;
         g_tex_mip_levels[g_bound_tex_2d] = 0;
-        g_tex_is_rgb565[g_bound_tex_2d] = (is_rgb565_target_ifmt((GLenum)ifmt, 1) && type == GL_UNSIGNED_SHORT_5_6_5) ? 1 : 0;
+        g_tex_is_rgb565[g_bound_tex_2d] = (is_rgb565_target_ifmt((GLenum)ifmt, 1, w, h) && type == GL_UNSIGNED_SHORT_5_6_5) ? 1 : 0;
         g_tex_no_mips[g_bound_tex_2d] = 0;
         g_tex_is_depth_dummy[g_bound_tex_2d] = 0;
     }
@@ -2135,7 +2149,7 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
         return;
     }
 
-    int use_565 = is_rgb565_target_ifmt(internalformat, levels);
+    int use_565 = is_rgb565_target_ifmt(internalformat, levels, width, height);
     GLenum fmt = GL_RGBA, type = GL_UNSIGNED_BYTE;
     uint32_t bpp = 4u;
     if (use_565) {
@@ -2231,7 +2245,7 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
 }
 
 #define TEX_CACHE_MAGIC 0x58455456u // "VTEX"
-#define TEX_CACHE_DIR   "ux0:data/implosion/tex_cache/v4"
+#define TEX_CACHE_DIR   "ux0:data/implosion/tex_cache/v5"
 #define TEX_CACHE_MAX_FILES 256u
 
 typedef struct {
@@ -2342,8 +2356,10 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
 
     // Only disk-cache heavy >=1024x1024 CPU-downscaled mip-0 decodes; smaller/MIPSK ASTC decodes faster in RAM than SD read.
     // Use 4x4 Bayer-dithered RGB565 (2 B/px) ONLY for opaque 3D mipmapped assets (levels > 1 && !has_alpha)
-    // to fit Vita CDRAM safely; keep ALL UI/HUD/portraits and alpha textures in full 32-bit RGBA8.
+    // Compress opaque large 3D world textures > 128px to RGB565 (neutral-safe Bayer)
+    // to fit Vita CDRAM; keep <=128px FX/LUTs, UI/HUD, and alpha textures RGBA8.
     int is_3d_tex = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_mip_levels[g_bound_tex_2d] > 1);
+    int allow_565 = is_3d_tex && (nw > 128 || nh > 128);
     int use_cache = (target == GL_TEXTURE_2D) && (dec_shift > 0) && ((uint64_t)width * (uint64_t)height >= 1024ULL * 1024ULL);
     uint64_t h0 = 0, h1 = 0;
     char cpath[128];
@@ -2358,9 +2374,9 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
         if (fd >= 0) {
             TexCacheHdr hdr;
             int hr = sceIoRead(fd, &hdr, sizeof(hdr));
-            int fmt_ok = (hdr.fmt_kind == 2u) || (hdr.fmt_kind == 1u && is_3d_tex);
+            int fmt_ok = (hdr.fmt_kind == 2u) || (hdr.fmt_kind == 1u && allow_565);
             if (hr == (int)sizeof(hdr) &&
-                hdr.magic == TEX_CACHE_MAGIC && hdr.version == 4u &&
+                hdr.magic == TEX_CACHE_MAGIC && hdr.version == 5u &&
                 hdr.w == (uint16_t)nw && hdr.h == (uint16_t)nh &&
                 hdr.h0 == h0 && hdr.h1 == h1 && fmt_ok) {
                 uint32_t bpp_c = (hdr.fmt_kind == 1u) ? 2u : 4u;
@@ -2395,7 +2411,8 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
         }
         nw = out_nw;
         nh = out_nh;
-        if (is_3d_tex && !has_alpha) {
+        allow_565 = is_3d_tex && (nw > 128 || nh > 128);
+        if (allow_565 && !has_alpha) {
             astc_pack_rgba_to_rgb565(scratch, (uint16_t *)scratch, nw, nh);
             use_565 = 1;
             payload_sz = (size_t)nw * (size_t)nh * 2u;
@@ -2415,7 +2432,7 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                 TexCacheHdr hdr;
                 memset(&hdr, 0, sizeof(hdr));
                 hdr.magic    = TEX_CACHE_MAGIC;
-                hdr.version  = 4u;
+                hdr.version  = 5u;
                 hdr.fmt_kind = use_565 ? 1u : 2u;
                 hdr.data_sz  = (uint32_t)payload_sz;
                 hdr.w        = (uint16_t)nw;
