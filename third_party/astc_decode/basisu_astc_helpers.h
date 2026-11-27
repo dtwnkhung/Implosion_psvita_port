@@ -853,10 +853,16 @@ namespace astc_helpers
 
 	inline uint32_t rev_dword(uint32_t bits)
 	{
+#if (defined(__ARM_ARCH) && (__ARM_ARCH >= 7) || defined(__ARM_ARCH_7A__)) && defined(__GNUC__)
+		uint32_t v;
+		__asm__("rbit %0, %1" : "=r"(v) : "r"(bits));
+		return v;
+#else
 		uint32_t v = (bits << 16) | (bits >> 16);
 		v = ((v & 0x00ff00ff) << 8) | ((v & 0xff00ff00) >> 8); v = ((v & 0x0f0f0f0f) << 4) | ((v & 0xf0f0f0f0) >> 4);
 		v = ((v & 0x33333333) << 2) | ((v & 0xcccccccc) >> 2); v = ((v & 0x55555555) << 1) | ((v & 0xaaaaaaaa) >> 1);
 		return v;
+#endif
 	}
 
 	static inline bool is_packable(int value, int num_bits) { assert((num_bits >= 1) && (num_bits < 31)); return (value >= 0) && (value < (1 << num_bits)); }
@@ -4348,29 +4354,30 @@ namespace astc_helpers
 
 		uint128 get_reversed_bits() const
 		{
+			const uint32_t d0 = rev_dword((uint32_t)(m_hi >> 32));
+			const uint32_t d1 = rev_dword((uint32_t)(m_hi & 0xFFFFFFFFu));
+			const uint32_t d2 = rev_dword((uint32_t)(m_lo >> 32));
+			const uint32_t d3 = rev_dword((uint32_t)(m_lo & 0xFFFFFFFFu));
+
 			uint128 res;
-
-			const uint32_t* pSrc = (const uint32_t*)this;
-			uint32_t* pDst = (uint32_t*)&res;
-
-			pDst[0] = rev_dword(pSrc[3]);
-			pDst[1] = rev_dword(pSrc[2]);
-			pDst[2] = rev_dword(pSrc[1]);
-			pDst[3] = rev_dword(pSrc[0]);
-
+			res.m_lo = ((uint64_t)d1 << 32) | (uint64_t)d0;
+			res.m_hi = ((uint64_t)d3 << 32) | (uint64_t)d2;
 			return res;
 		}
 
 		uint128 get_byteswapped() const
 		{
 			uint128 res;
-
+#if defined(__GNUC__) || defined(__clang__)
+			res.m_lo = __builtin_bswap64(m_hi);
+			res.m_hi = __builtin_bswap64(m_lo);
+#else
 			const uint8_t* pSrc = (const uint8_t*)this;
 			uint8_t* pDst = (uint8_t*)&res;
 
 			for (uint32_t i = 0; i < 16; i++)
 				pDst[i] = pSrc[15 - i];
-
+#endif
 			return res;
 		}
 

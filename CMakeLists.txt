@@ -65,6 +65,8 @@ add_executable(${PROJECT_NAME}
   third_party/falso_jni/converter.c
 )
 
+set_source_files_properties(src/reimpl/astc_decode.cpp PROPERTIES COMPILE_FLAGS "-fno-strict-aliasing")
+
 target_include_directories(${PROJECT_NAME} PRIVATE
   ${CMAKE_SOURCE_DIR}/src
   ${CMAKE_SOURCE_DIR}/third_party/falso_jni

@@ -125,7 +125,7 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
     mkdir("ux0:data/implosion/tex_cache", 0777);
-    mkdir("ux0:data/implosion/tex_cache/v3", 0777);
+    mkdir("ux0:data/implosion/tex_cache/v4", 0777);
     astc_decode_init();
     load_runtime_config();
     g_st_vp_w = g_disp_w;
@@ -2231,7 +2231,7 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
 }
 
 #define TEX_CACHE_MAGIC 0x58455456u // "VTEX"
-#define TEX_CACHE_DIR   "ux0:data/implosion/tex_cache/v3"
+#define TEX_CACHE_DIR   "ux0:data/implosion/tex_cache/v4"
 #define TEX_CACHE_MAX_FILES 256u
 
 typedef struct {
@@ -2360,7 +2360,7 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
             int hr = sceIoRead(fd, &hdr, sizeof(hdr));
             int fmt_ok = (hdr.fmt_kind == 2u) || (hdr.fmt_kind == 1u && is_3d_tex);
             if (hr == (int)sizeof(hdr) &&
-                hdr.magic == TEX_CACHE_MAGIC && hdr.version == 3u &&
+                hdr.magic == TEX_CACHE_MAGIC && hdr.version == 4u &&
                 hdr.w == (uint16_t)nw && hdr.h == (uint16_t)nh &&
                 hdr.h0 == h0 && hdr.h1 == h1 && fmt_ok) {
                 uint32_t bpp_c = (hdr.fmt_kind == 1u) ? 2u : 4u;
@@ -2415,7 +2415,7 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                 TexCacheHdr hdr;
                 memset(&hdr, 0, sizeof(hdr));
                 hdr.magic    = TEX_CACHE_MAGIC;
-                hdr.version  = 3u;
+                hdr.version  = 4u;
                 hdr.fmt_kind = use_565 ? 1u : 2u;
                 hdr.data_sz  = (uint32_t)payload_sz;
                 hdr.w        = (uint16_t)nw;

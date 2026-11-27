@@ -4,9 +4,9 @@
 - **Kết quả xác nhận từ `hw_run_8` (M10)**:
   - Màn 3 (`L01S03`) mượt và hết OOM, nhưng `render_scale=75` + `QUALITY_SETTINGS=0 (Low)` + `max_3d_tex_dim=256` + `RGB565` không dither làm đồ hoạ xuống cấp rõ rệt.
 - **Bản dựng release M11 cho `hw_run_9` (`IMPL_TEST_HARNESS=OFF`)**:
-  - `build_vita/implosion_vita.self` -> `/Volumes/VITA/app/IMPL00001/eboot.bin` (`801.669 B`, MD5 `0313f0892503704c74988278f9643d09`)
-  - `build_vita/implosion_vita.vpk` -> `/Volumes/VITA/vita-ports/implosion_vita.vpk` (`1.118.093 B`, MD5 `e0408e8fef14b19e0901ee3867e0ce6e`)
-  - Giữ nguyên OBB `main.200463000.com.rayark.implosion.obb` (`3.090.964.667 B`).
+  - `build_vita/implosion_vita.self` (`eboot.bin`): `801.726 B`, MD5 `a4709021b98ea6068ac76311447cf255`
+  - `build_vita/implosion_vita.vpk` -> `/Volumes/VITA/vita-ports/implosion_vita.vpk` (`1.118.061 B`, MD5 `9879505a571f3585355aa3e4989df552`)
+  - Dữ liệu `tex_cache/v4` (`21 MB` pre-warmed từ ASTC strict-aliasing fix) chép sẵn sang `/Volumes/VITA/data/implosion/tex_cache/v4`; giữ nguyên OBB `main.200463000.com.rayark.implosion.obb` (`3.090.964.667 B`) và `user_profile.json`.
 - **QUY TẮC BẮT BUỘC VỚI `/Volumes/VITA`**:
   - Không chạm `/Volumes/VITA/data/implosion/files/user_profile.json` và không đụng `implosion_vita_1512.vpk`.
 
@@ -14,10 +14,10 @@
 
 ## Bước 1: Quy trình kiểm thử trên PS Vita thật (`hw_run_9` — M11)
 
-1. **Đồ hoạ `960×544` Medium + Cache `tex_cache/v3`**:
-   - Vào `OPTIONS`, xác nhận `QUALITY` tự chuyển sang `MEDIUM` (nhờ `IMPL_M11_QUALITY_RESET=1` nâng cấp một lần từ `0 -> 1`).
-   - Quan sát UI, chữ, chân dung Warmech (`RGBA8`) và cảnh 3D (`RGB565` Bayer 4×4 dither + `512px`, `tracked` kỳ vọng ~`51–52 MB`).
-   - So sánh thời gian nạp lại sau khi cache mới `ux0:data/implosion/tex_cache/v3/*.vtex` được sinh ở lần chạy đầu.
+1. **Đồ hoạ `960×544` Medium + Cache `tex_cache/v4`**:
+   - Vào `OPTIONS`, xác nhận `QUALITY` ở `MEDIUM` (kèm `IMPL_M11_QUALITY_RESET=1` và độ phân giải `960×544`).
+   - Quan sát ảnh nền World Map, Stage Select, chân dung Warmech (`RGBA8`) và cảnh 3D (`RGB565` Bayer 4×4 dither + `512px`, `tracked` kỳ vọng ~`50–52 MB`) hết hoàn toàn khối ô vuông `6×6` sau khi vá strict-aliasing ASTC.
+   - Cache `ux0:data/implosion/tex_cache/v4/*.vtex` (`21 MB` / `23` file) đã có sẵn giúp lần boot/vào Stage đầu nhanh ngay lập tức.
 2. **Kiểm tra mở khoá toàn bộ menu & giáp**:
    - Từ Title → `CAMPAIGN`: vào thẳng World Map (`CHAPTER 1–4`, `CHAPTER J` mở hoàn toàn, chuyển được độ khó `HARD`/`EXPERT`).
    - Kiểm tra màn hình `WARMECH SELECTION` (cả Campaign lẫn `EXTRA -> PILOT PROGRAM`): `AVALON`, `CRIMSON` (`LV 15`), và `JONATHAN` (`LV 30`) đều đã mở khoá.
