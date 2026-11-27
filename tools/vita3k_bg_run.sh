@@ -135,7 +135,7 @@ run_once() {
               my ($stem, $nb) = ($1, $2);
               if (!$captured{$stem}) {
                 $captured{$stem} = 1;
-                if ($nb == 0 && $win_id ne "" && $win_id =~ /^\d+$/) {
+                if ($nb < 50000 && $win_id ne "" && $win_id =~ /^\d+$/) {
                   my $out_png = ($out_prefix =~ /\.png$/) ? $out_prefix : "${out_prefix}_${stem}.png";
                   system("screencapture", "-x", "-o", "-l", $win_id, $out_png);
                   print "[WIN-CAP] Captured ${out_png} via -x -o -l ${win_id} (stem=${stem})\n";
@@ -245,7 +245,7 @@ for ppm in ppms:
         w, h = map(int, line.split())
         f.readline()
         rgb = f.read()
-    ppm_nonblack = any(b != 0 for b in rgb)
+    ppm_nonblack = sum(1 for i in range(0, len(rgb), 3) if rgb[i] or rgb[i+1] or rgb[i+2]) >= 50000
     if ppm_nonblack:
         write_png_rgb(out_png, w, h, rgb)
     if not os.path.exists(out_png):

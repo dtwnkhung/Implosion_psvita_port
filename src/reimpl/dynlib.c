@@ -23,18 +23,93 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/clib.h>
 
-extern void *__aeabi_memcpy(void *, const void *, size_t);
-extern void *__aeabi_memcpy4(void *, const void *, size_t);
-extern void *__aeabi_memcpy8(void *, const void *, size_t);
-extern void *__aeabi_memmove(void *, const void *, size_t);
-extern void *__aeabi_memmove4(void *, const void *, size_t);
-extern void *__aeabi_memmove8(void *, const void *, size_t);
-extern void *__aeabi_memset(void *, size_t, int);
-extern void *__aeabi_memset4(void *, size_t, int);
-extern void *__aeabi_memset8(void *, size_t, int);
-extern void *__aeabi_memclr(void *, size_t);
-extern void *__aeabi_memclr4(void *, size_t);
-extern void *__aeabi_memclr8(void *, size_t);
+static void *bionic_aeabi_memset(void *dst, size_t n, int c) {
+    return sceClibMemset(dst, c, n);
+}
+static void *bionic_aeabi_memclr(void *dst, size_t n) {
+    return sceClibMemset(dst, 0, n);
+}
+
+// Rewrites C99 %zu/%zd/%zi/%zx/%zX/%zo -> %lu/%ld/... for VitaSDK newlib printf
+// (ARM32 size_t and unsigned long are both 32-bit, preventing strlen(NULL) crashes on OOM logs).
+static const char *rewrite_z_fmt(const char *fmt, char *tmp, size_t tmp_sz) {
+    if (!fmt) return "";
+    int has_z = 0;
+    for (const char *p = fmt; *p; p++) {
+        if (*p != '%') continue;
+        p++;
+        if (*p == '%') continue;
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' || *p == '\'') p++;
+        if (*p == '*') p++;
+        else while (*p >= '0' && *p <= '9') p++;
+        if (*p == '.') {
+            p++;
+            if (*p == '*') p++;
+            else while (*p >= '0' && *p <= '9') p++;
+        }
+        if (*p == 'z' && (p[1] == 'u' || p[1] == 'd' || p[1] == 'i' || p[1] == 'x' || p[1] == 'X' || p[1] == 'o' || p[1] == 'n')) {
+            has_z = 1;
+            break;
+        }
+        if (!*p) break;
+    }
+    if (!has_z) return fmt;
+    size_t out = 0;
+    for (const char *p = fmt; *p && out + 1 < tmp_sz; p++) {
+        if (*p == '%' && p[1] != '%') {
+            const char *start = p;
+            p++;
+            while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0' || *p == '\'') p++;
+            if (*p == '*') p++;
+            else while (*p >= '0' && *p <= '9') p++;
+            if (*p == '.') {
+                p++;
+                if (*p == '*') p++;
+                else while (*p >= '0' && *p <= '9') p++;
+            }
+            size_t pre = (size_t)(p - start);
+            if (out + pre >= tmp_sz) break;
+            sceClibMemcpy(tmp + out, start, pre);
+            out += pre;
+            if (*p == 'z' && (p[1] == 'u' || p[1] == 'd' || p[1] == 'i' || p[1] == 'x' || p[1] == 'X' || p[1] == 'o' || p[1] == 'n')) {
+                tmp[out++] = 'l';
+            } else if (*p) {
+                tmp[out++] = *p;
+            } else {
+                break;
+            }
+        } else {
+            tmp[out++] = *p;
+        }
+    }
+    tmp[out] = '\0';
+    return tmp;
+}
+
+static int wrap_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
+    char fbuf[512];
+    return vsnprintf(buf, size, rewrite_z_fmt(fmt, fbuf, sizeof(fbuf)), ap);
+}
+static int wrap_snprintf(char *buf, size_t size, const char *fmt, ...) {
+    char fbuf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, size, rewrite_z_fmt(fmt, fbuf, sizeof(fbuf)), ap);
+    va_end(ap);
+    return n;
+}
+static int wrap_vsprintf(char *buf, const char *fmt, va_list ap) {
+    char fbuf[512];
+    return vsprintf(buf, rewrite_z_fmt(fmt, fbuf, sizeof(fbuf)), ap);
+}
+static int wrap_sprintf(char *buf, const char *fmt, ...) {
+    char fbuf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsprintf(buf, rewrite_z_fmt(fmt, fbuf, sizeof(fbuf)), ap);
+    va_end(ap);
+    return n;
+}
 
 static int ret0(void) { return 0; }
 static int ret1(void) { return 1; }
@@ -87,11 +162,15 @@ static size_t stub_strlcpy(char *dst, const char *src, size_t size) {
 // Zero-initializing Bionic heap allocators (matches Android Scudo ZeroContents semantics
 // and prevents Unity from reading stale newlib heap bytes on failed OBB archive reads).
 static void *bionic_malloc(size_t size) {
-    return calloc(1, size ? size : 1);
+    size_t n = size ? size : 1u;
+    void *p = malloc(n);
+    if (p) sceClibMemset(p, 0, n);
+    return p;
 }
 static void *bionic_memalign(size_t alignment, size_t size) {
-    void *p = memalign(alignment, size ? size : 1);
-    if (p && size > 0) memset(p, 0, size);
+    size_t n = size ? size : 1u;
+    void *p = memalign(alignment, n);
+    if (p && size > 0) sceClibMemset(p, 0, size);
     return p;
 }
 
@@ -235,18 +314,18 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "__end__", (uintptr_t)&g_dummy_end_sym },
 
     // AEABI / C++ / Unwind
-    { "__aeabi_memcpy", (uintptr_t)&__aeabi_memcpy },
-    { "__aeabi_memcpy4", (uintptr_t)&__aeabi_memcpy4 },
-    { "__aeabi_memcpy8", (uintptr_t)&__aeabi_memcpy8 },
-    { "__aeabi_memmove", (uintptr_t)&__aeabi_memmove },
-    { "__aeabi_memmove4", (uintptr_t)&__aeabi_memmove4 },
-    { "__aeabi_memmove8", (uintptr_t)&__aeabi_memmove8 },
-    { "__aeabi_memset", (uintptr_t)&__aeabi_memset },
-    { "__aeabi_memset4", (uintptr_t)&__aeabi_memset4 },
-    { "__aeabi_memset8", (uintptr_t)&__aeabi_memset8 },
-    { "__aeabi_memclr", (uintptr_t)&__aeabi_memclr },
-    { "__aeabi_memclr4", (uintptr_t)&__aeabi_memclr4 },
-    { "__aeabi_memclr8", (uintptr_t)&__aeabi_memclr8 },
+    { "__aeabi_memcpy", (uintptr_t)&sceClibMemcpy },
+    { "__aeabi_memcpy4", (uintptr_t)&sceClibMemcpy },
+    { "__aeabi_memcpy8", (uintptr_t)&sceClibMemcpy },
+    { "__aeabi_memmove", (uintptr_t)&sceClibMemmove },
+    { "__aeabi_memmove4", (uintptr_t)&sceClibMemmove },
+    { "__aeabi_memmove8", (uintptr_t)&sceClibMemmove },
+    { "__aeabi_memset", (uintptr_t)&bionic_aeabi_memset },
+    { "__aeabi_memset4", (uintptr_t)&bionic_aeabi_memset },
+    { "__aeabi_memset8", (uintptr_t)&bionic_aeabi_memset },
+    { "__aeabi_memclr", (uintptr_t)&bionic_aeabi_memclr },
+    { "__aeabi_memclr4", (uintptr_t)&bionic_aeabi_memclr },
+    { "__aeabi_memclr8", (uintptr_t)&bionic_aeabi_memclr },
     { "__aeabi_atexit", (uintptr_t)&bionic_aeabi_atexit },
     { "__cxa_atexit", (uintptr_t)&bionic_cxa_atexit },
     { "__cxa_finalize", (uintptr_t)&bionic_cxa_finalize },
@@ -406,10 +485,10 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "puts", (uintptr_t)&wrap_puts },
     { "putchar", (uintptr_t)&putchar },
     { "perror", (uintptr_t)&perror },
-    { "sprintf", (uintptr_t)&sprintf },
-    { "vsprintf", (uintptr_t)&vsprintf },
-    { "snprintf", (uintptr_t)&snprintf },
-    { "vsnprintf", (uintptr_t)&vsnprintf },
+    { "sprintf", (uintptr_t)&wrap_sprintf },
+    { "vsprintf", (uintptr_t)&wrap_vsprintf },
+    { "snprintf", (uintptr_t)&wrap_snprintf },
+    { "vsnprintf", (uintptr_t)&wrap_vsnprintf },
     { "sscanf", (uintptr_t)&sscanf },
     { "open", (uintptr_t)&bionic_open },
     { "close", (uintptr_t)&bionic_close },
@@ -511,26 +590,26 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "realloc", (uintptr_t)&realloc },
     { "free", (uintptr_t)&free },
     { "memalign", (uintptr_t)&bionic_memalign },
-    { "memcpy", (uintptr_t)&memcpy },
-    { "memmove", (uintptr_t)&memmove },
-    { "memset", (uintptr_t)&memset },
+    { "memcpy", (uintptr_t)&sceClibMemcpy },
+    { "memmove", (uintptr_t)&sceClibMemmove },
+    { "memset", (uintptr_t)&sceClibMemset },
     { "memcmp", (uintptr_t)&memcmp },
-    { "memchr", (uintptr_t)&memchr },
+    { "memchr", (uintptr_t)&sceClibMemchr },
     { "memmem", (uintptr_t)&stub_memmem },
     { "strlen", (uintptr_t)&strlen },
-    { "strnlen", (uintptr_t)&strnlen },
+    { "strnlen", (uintptr_t)&sceClibStrnlen },
     { "strcpy", (uintptr_t)&strcpy },
     { "strncpy", (uintptr_t)&strncpy },
     { "strlcpy", (uintptr_t)&stub_strlcpy },
     { "strcat", (uintptr_t)&strcat },
     { "strncat", (uintptr_t)&strncat },
     { "strcmp", (uintptr_t)&strcmp },
-    { "strncmp", (uintptr_t)&strncmp },
+    { "strncmp", (uintptr_t)&sceClibStrncmp },
     { "strcasecmp", (uintptr_t)&strcasecmp },
-    { "strncasecmp", (uintptr_t)&strncasecmp },
-    { "strchr", (uintptr_t)&strchr },
-    { "strrchr", (uintptr_t)&strrchr },
-    { "strstr", (uintptr_t)&strstr },
+    { "strncasecmp", (uintptr_t)&sceClibStrncasecmp },
+    { "strchr", (uintptr_t)&sceClibStrchr },
+    { "strrchr", (uintptr_t)&sceClibStrrchr },
+    { "strstr", (uintptr_t)&sceClibStrstr },
     { "strpbrk", (uintptr_t)&strpbrk },
     { "strsep", (uintptr_t)&strsep },
     { "strdup", (uintptr_t)&strdup },

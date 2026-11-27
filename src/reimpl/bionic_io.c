@@ -11,7 +11,9 @@
 #include <unistd.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
 #define BIONIC_O_WRONLY     01
@@ -409,13 +411,18 @@ int bionic_setvbuf(FILE *f, char *buf, int mode, size_t size) {
 #define MAX_TRACKED_FDS 512
 #define SCE_FD_BASE     256
 
-// M8 P2: Persistent shared read-only OBB handle + aligned 64 KB LRU block cache (32x64KB = 2 MB,
-// fallback 16x64KB = 1 MB). Coalesces tiny boot ZIP scans and Chapter 7 KB bursts (~60%+ hit rate)
-// with 2x less SD read amplification than 128 KB blocks; large >=256 KB reads bypass cache eviction.
-#define OBB_CACHE_MAX_SLOTS 32
-#define OBB_CACHE_MIN_SLOTS 16
+// M8 P2 + M10: Persistent shared read-only OBB handle + aligned 64 KB LRU block cache
+// (128x64KB = 8 MB in OS LPDDR MemBlock, fallback 64/32 slots) + O(1) hash lookup +
+// 256 KB adaptive sequential prefetch + persistent disk Local Header cache.
+#define OBB_CACHE_MAX_SLOTS 128
+#define OBB_CACHE_MID_SLOTS 64
+#define OBB_CACHE_MIN_SLOTS 32
+#define OBB_HASH_SIZE       256
+#define OBB_PREFETCH_BLKS   4
 #define OBB_BLK_SIZE        (64u * 1024u)
 #define OBB_DIRECT_THRESH   (256u * 1024u)
+#define OBB_LH_CACHE_MAGIC  0x43484C4Fu // "OLHC"
+#define OBB_LH_CACHE_PATH   DATA_PATH "obb_lh_cache.bin"
 
 typedef struct {
     uint8_t *data;
@@ -449,6 +456,21 @@ typedef struct {
     uint8_t  is_sparse;
 } ObbLhCacheEntry;
 
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    int64_t  obb_size;
+    int64_t  cd_off;
+    uint32_t cd_size;
+    uint32_t lh_cnt;
+    uint64_t cd_hash;
+} ObbLhDiskHdr;
+
+typedef struct __attribute__((packed)) {
+    uint8_t valid;
+    uint8_t hdr[30];
+} ObbLhDiskRec;
+
 typedef struct {
     SceKernelLwMutexWork mtx;
     int          mtx_init;
@@ -458,17 +480,25 @@ typedef struct {
     SceIoStat    st;
     int          st_valid;
     char         path[512];
+    SceUID       slab_uid;
     uint8_t     *slab;
+    uint8_t     *prefetch_buf;
     int          num_slots;
     uint32_t     lru_tick;
+    int64_t      last_miss_blk_off;
+    int          seq_miss_streak;
+    int16_t      slot_hash[OBB_HASH_SIZE];
     ObbCacheSlot slots[OBB_CACHE_MAX_SLOTS];
-    // M9: persistent Central Directory + sorted Local Header cache (~1 MB total) to eliminate
-    // 2x 7,972-entry boot scan seek thrashing across 3 GB on Vita SD
+    // M9/M10: persistent Central Directory + sorted Local Header cache
     uint8_t         *cd_buf;
     int64_t          cd_off;
     uint32_t         cd_size;
+    uint64_t         cd_hash;
     ObbLhCacheEntry *lh_entries;
     int              lh_cnt;
+    int              lh_valid_cnt;
+    int              lh_saved;
+    uint32_t         lh_ram_hits;
     // M8 P6: fast-fail table for orphaned shards of incomplete .split* sets in damaged mirror OBBs
     int              broken_set_cnt;
     ObbBrokenSetInfo broken_sets[OBB_MAX_BROKEN_SETS];
@@ -478,7 +508,7 @@ typedef struct {
     uint64_t         last_broken_us;
 } SharedObbCache;
 
-static SharedObbCache g_obb_shared = { .fd = -1 };
+static SharedObbCache g_obb_shared = { .fd = -1, .slab_uid = -1 };
 static volatile uint64_t g_obb_fastfails = 0;
 
 typedef struct {
@@ -641,18 +671,122 @@ static int cmp_lh_entry(const void *a, const void *b) {
     return 0;
 }
 
-// M8 P6 + M9: One-time ZIP Central Directory scan on first OBB open to:
+static uint64_t obb_hash_cd(const uint8_t *cd, uint32_t cd_size) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint32_t i = 0; i < cd_size; i++) {
+        h = (h ^ cd[i]) * 1099511628211ULL;
+    }
+    return h;
+}
+
+static void obb_try_load_lh_cache_locked(int64_t fsz, int64_t cd_off, uint32_t cd_size,
+                                         uint64_t cd_hash, ObbLhCacheEntry *lh, int lh_cnt) {
+    SceUID fd = sceIoOpen(OBB_LH_CACHE_PATH, SCE_O_RDONLY, 0);
+    if (fd < 0) return;
+    ObbLhDiskHdr hdr;
+    int hr = sceIoRead(fd, &hdr, sizeof(hdr));
+    if (hr != (int)sizeof(hdr) || hdr.magic != OBB_LH_CACHE_MAGIC || hdr.version != 1u ||
+        hdr.obb_size != fsz || hdr.cd_off != cd_off || hdr.cd_size != cd_size ||
+        hdr.lh_cnt != (uint32_t)lh_cnt || hdr.cd_hash != cd_hash) {
+        sceIoClose(fd);
+        sceIoRemove(OBB_LH_CACHE_PATH);
+        return;
+    }
+    size_t body_sz = (size_t)lh_cnt * sizeof(ObbLhDiskRec);
+    ObbLhDiskRec *recs = (ObbLhDiskRec *)malloc(body_sz);
+    if (!recs) {
+        sceIoClose(fd);
+        return;
+    }
+    size_t got = 0;
+    while (got < body_sz) {
+        int r = sceIoRead(fd, (uint8_t *)recs + got, (SceSize)(body_sz - got));
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    sceIoClose(fd);
+    if (got != body_sz) {
+        free(recs);
+        sceIoRemove(OBB_LH_CACHE_PATH);
+        return;
+    }
+    int vcnt = 0;
+    for (int i = 0; i < lh_cnt; i++) {
+        if (recs[i].valid) {
+            lh[i].valid = 1;
+            sceClibMemcpy(lh[i].hdr, recs[i].hdr, 30);
+            vcnt++;
+        }
+    }
+    free(recs);
+    g_obb_shared.lh_valid_cnt = vcnt;
+    g_obb_shared.lh_saved = (vcnt >= (lh_cnt * 9) / 10) ? 1 : 0;
+    LOGI("[OBB-IO] Loaded persistent LH cache (%d/%d valid, %uKB) -> Pass 1+2 RAM hit!",
+         vcnt, lh_cnt, (unsigned)((sizeof(hdr) + body_sz) / 1024u));
+}
+
+static void obb_save_lh_cache_locked(void) {
+    if (g_obb_shared.lh_saved || !g_obb_shared.lh_entries || g_obb_shared.lh_cnt <= 0) return;
+    g_obb_shared.lh_saved = 1;
+    int lh_cnt = g_obb_shared.lh_cnt;
+    size_t body_sz = (size_t)lh_cnt * sizeof(ObbLhDiskRec);
+    size_t tot_sz = sizeof(ObbLhDiskHdr) + body_sz;
+    uint8_t *buf = (uint8_t *)malloc(tot_sz);
+    if (!buf) return;
+    ObbLhDiskHdr *hdr = (ObbLhDiskHdr *)buf;
+    hdr->magic    = OBB_LH_CACHE_MAGIC;
+    hdr->version  = 1u;
+    hdr->obb_size = g_obb_shared.size;
+    hdr->cd_off   = g_obb_shared.cd_off;
+    hdr->cd_size  = g_obb_shared.cd_size;
+    hdr->lh_cnt   = (uint32_t)lh_cnt;
+    hdr->cd_hash  = g_obb_shared.cd_hash;
+    ObbLhDiskRec *recs = (ObbLhDiskRec *)(buf + sizeof(ObbLhDiskHdr));
+    for (int i = 0; i < lh_cnt; i++) {
+        recs[i].valid = g_obb_shared.lh_entries[i].valid;
+        sceClibMemcpy(recs[i].hdr, g_obb_shared.lh_entries[i].hdr, 30);
+    }
+    const char *tmp_path = OBB_LH_CACHE_PATH ".tmp";
+    SceUID fd = sceIoOpen(tmp_path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd >= 0) {
+        size_t wrote = 0;
+        while (wrote < tot_sz) {
+            int w = sceIoWrite(fd, buf + wrote, (SceSize)(tot_sz - wrote));
+            if (w <= 0) break;
+            wrote += (size_t)w;
+        }
+        sceIoClose(fd);
+        if (wrote == tot_sz) {
+            sceIoRemove(OBB_LH_CACHE_PATH);
+            if (sceIoRename(tmp_path, OBB_LH_CACHE_PATH) >= 0) {
+                LOGI("[OBB-IO] Saved persistent LH cache (%d/%d valid, %uKB)",
+                     g_obb_shared.lh_valid_cnt, lh_cnt, (unsigned)(tot_sz / 1024u));
+            } else {
+                sceIoRemove(tmp_path);
+            }
+        } else {
+            sceIoRemove(tmp_path);
+        }
+    }
+    free(buf);
+}
+
+// M8 P6 + M9/M10: One-time ZIP Central Directory scan on first OBB open to:
 // 1. Identify incomplete .split* sets and fast-fail orphaned shards (prevents 0.4 FPS SD retry storm).
-// 2. Retain the CD (~718 KB) and build a sorted Local Header cache (~287 KB) so Unity's 2x 7,972-entry
-//    boot scan across 3 GB hits RAM on Pass 2 and avoids 64 KB read amplification on sparse entries.
+// 2. Retain the CD (~718 KB) and build/load a sorted Local Header cache (~287 KB) so Unity's 2x 7,972-entry
+//    boot scan across 3 GB hits RAM on Pass 1 (warm) and Pass 2 (cold+warm).
 static void obb_scan_incomplete_splits_locked(SceUID sfd, int64_t fsz) {
     g_obb_shared.broken_set_cnt = 0;
     g_obb_shared.broken_shard_cnt = 0;
     g_obb_shared.cd_buf = NULL;
     g_obb_shared.cd_off = 0;
     g_obb_shared.cd_size = 0;
+    g_obb_shared.cd_hash = 0;
     g_obb_shared.lh_entries = NULL;
     g_obb_shared.lh_cnt = 0;
+    g_obb_shared.lh_valid_cnt = 0;
+    g_obb_shared.lh_saved = 0;
+    g_obb_shared.lh_ram_hits = 0;
     if (sfd < 0 || fsz < 22LL) return;
 
     size_t tail_sz = (fsz > 4096LL) ? 4096u : (size_t)fsz;
@@ -835,14 +969,17 @@ static void obb_scan_incomplete_splits_locked(SceUID sfd, int64_t fsz) {
                         sparse_cnt++;
                     }
                 }
+                uint64_t cd_hash = obb_hash_cd(cd, cd_size);
                 g_obb_shared.lh_entries = lh;
                 g_obb_shared.lh_cnt = (int)lh_i;
                 g_obb_shared.cd_buf = cd;
                 g_obb_shared.cd_off = (int64_t)cd_off;
                 g_obb_shared.cd_size = cd_size;
+                g_obb_shared.cd_hash = cd_hash;
                 LOGI("[OBB-IO] Boot metadata cache armed: CD=%uKB + LH=%d entries (%uKB, %d sparse)",
                      (unsigned)(cd_size / 1024u), g_obb_shared.lh_cnt,
                      (unsigned)((lh_i * sizeof(ObbLhCacheEntry)) / 1024u), sparse_cnt);
+                obb_try_load_lh_cache_locked(fsz, (int64_t)cd_off, cd_size, cd_hash, lh, (int)lh_i);
                 return;
             }
             free(lh);
@@ -931,13 +1068,34 @@ static int obb_shared_ensure_open(const char *mapped) {
     if (fsz < 0 && st_ok) fsz = st.st_size;
     if (st_ok && fsz > 0) st.st_size = fsz;
 
-    int slots = OBB_CACHE_MAX_SLOTS;
-    uint8_t *slab = (uint8_t *)memalign(4096, (size_t)slots * OBB_BLK_SIZE);
+    // Allocate OBB block cache in OS LPDDR MemBlock (frees Newlib heap for Unity/IL2CPP!)
+    // Try 128 slots (+4 prefetch = 8.25 MB) -> 64 (+4 = 4.25 MB) -> 32 (+4 = 2.25 MB), then memalign fallback.
+    int slots = 0;
+    SceUID slab_uid = -1;
+    uint8_t *slab = NULL;
+    uint8_t *prefetch_buf = NULL;
+    const int try_slots[3] = { OBB_CACHE_MAX_SLOTS, OBB_CACHE_MID_SLOTS, OBB_CACHE_MIN_SLOTS };
+    for (int t = 0; t < 3; t++) {
+        int cand = try_slots[t];
+        SceSize mb_sz = (SceSize)(cand + OBB_PREFETCH_BLKS) * (SceSize)OBB_BLK_SIZE;
+        SceUID uid = sceKernelAllocMemBlock("obb_cache", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, mb_sz, NULL);
+        if (uid >= 0) {
+            void *base = NULL;
+            if (sceKernelGetMemBlockBase(uid, &base) >= 0 && base) {
+                slab_uid = uid;
+                slab = (uint8_t *)base;
+                prefetch_buf = slab + (size_t)cand * OBB_BLK_SIZE;
+                slots = cand;
+                break;
+            }
+            sceKernelFreeMemBlock(uid);
+        }
+    }
     if (!slab) {
         slots = OBB_CACHE_MIN_SLOTS;
         slab = (uint8_t *)memalign(4096, (size_t)slots * OBB_BLK_SIZE);
+        if (!slab) slots = 0;
     }
-    if (!slab) slots = 0;
 
     g_obb_shared.fd = sfd;
     g_obb_shared.size = (fsz >= 0) ? (int64_t)fsz : 0LL;
@@ -947,9 +1105,14 @@ static int obb_shared_ensure_open(const char *mapped) {
     g_obb_shared.st = st;
     g_obb_shared.st_valid = st_ok;
     snprintf(g_obb_shared.path, sizeof(g_obb_shared.path), "%s", mapped);
+    g_obb_shared.slab_uid = slab_uid;
     g_obb_shared.slab = slab;
+    g_obb_shared.prefetch_buf = prefetch_buf;
     g_obb_shared.num_slots = slots;
     g_obb_shared.lru_tick = 0;
+    g_obb_shared.last_miss_blk_off = -1LL;
+    g_obb_shared.seq_miss_streak = 0;
+    for (int i = 0; i < OBB_HASH_SIZE; i++) g_obb_shared.slot_hash[i] = -1;
     for (int i = 0; i < OBB_CACHE_MAX_SLOTS; i++) {
         g_obb_shared.slots[i].data  = (i < slots && slab) ? (slab + (size_t)i * OBB_BLK_SIZE) : NULL;
         g_obb_shared.slots[i].off   = 0;
@@ -958,11 +1121,57 @@ static int obb_shared_ensure_open(const char *mapped) {
         g_obb_shared.slots[i].valid = 0;
     }
     __atomic_add_fetch(&g_obb_opens, 1ULL, __ATOMIC_RELAXED);
-    LOGI("[OBB-IO] Shared cached handle ready: %s (sce=%d, size=%lld B, cache=%dx%uKB=%uKB)",
+    LOGI("[OBB-IO] Shared cached handle ready: %s (sce=%d, size=%lld B, cache=%dx%uKB=%uKB via %s)",
          mapped, (int)sfd, (long long)g_obb_shared.size, slots,
-         (unsigned)(OBB_BLK_SIZE / 1024u), (unsigned)((slots * OBB_BLK_SIZE) / 1024u));
+         (unsigned)(OBB_BLK_SIZE / 1024u), (unsigned)((slots * OBB_BLK_SIZE) / 1024u),
+         (slab_uid >= 0) ? "MemBlock" : "heap");
     sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
     return 1;
+}
+
+static inline uint32_t obb_blk_hash_idx(int64_t blk_off) {
+    uint64_t k = (uint64_t)blk_off >> 16;
+    return (uint32_t)((k * 2654435761ULL) & (OBB_HASH_SIZE - 1u));
+}
+
+static int obb_slot_lookup_locked(int64_t blk_off) {
+    uint32_t h = obb_blk_hash_idx(blk_off);
+    for (int p = 0; p < OBB_HASH_SIZE; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (OBB_HASH_SIZE - 1u);
+        int16_t s = g_obb_shared.slot_hash[idx];
+        if (s < 0) return -1;
+        if (g_obb_shared.slots[s].valid && g_obb_shared.slots[s].off == blk_off) return (int)s;
+    }
+    return -1;
+}
+
+static void obb_slot_rebuild_hash_locked(void) {
+    for (int i = 0; i < OBB_HASH_SIZE; i++) g_obb_shared.slot_hash[i] = -1;
+    for (int i = 0; i < g_obb_shared.num_slots; i++) {
+        if (!g_obb_shared.slots[i].valid) continue;
+        uint32_t h = obb_blk_hash_idx(g_obb_shared.slots[i].off);
+        for (int p = 0; p < OBB_HASH_SIZE; p++) {
+            uint32_t idx = (h + (uint32_t)p) & (OBB_HASH_SIZE - 1u);
+            if (g_obb_shared.slot_hash[idx] < 0) {
+                g_obb_shared.slot_hash[idx] = (int16_t)i;
+                break;
+            }
+        }
+    }
+}
+
+static int obb_pick_victim_slot_locked(void) {
+    int evict_idx = 0;
+    uint32_t min_lru = 0xFFFFFFFFu;
+    for (int i = 0; i < g_obb_shared.num_slots; i++) {
+        ObbCacheSlot *s = &g_obb_shared.slots[i];
+        if (!s->valid) return i;
+        if (s->lru < min_lru) {
+            min_lru = s->lru;
+            evict_idx = i;
+        }
+    }
+    return evict_idx;
 }
 
 static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
@@ -1011,8 +1220,13 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
             ObbLhCacheEntry *e = &g_obb_shared.lh_entries[cand];
             if ((uint64_t)upos + (uint64_t)rem <= (uint64_t)e->lh_off + 30ULL) {
                 if (e->valid) {
-                    memcpy(dst, e->hdr + (upos - e->lh_off), rem);
+                    sceClibMemcpy(dst, e->hdr + (upos - e->lh_off), rem);
                     __atomic_add_fetch(&g_obb_cache_hits, 1ULL, __ATOMIC_RELAXED);
+                    g_obb_shared.lh_ram_hits++;
+                    if (!g_obb_shared.lh_saved && g_obb_shared.lh_ram_hits >= 32u &&
+                        g_obb_shared.lh_valid_cnt >= (g_obb_shared.lh_cnt * 3) / 4) {
+                        obb_save_lh_cache_locked();
+                    }
                     sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
                     return (ssize_t)rem;
                 }
@@ -1031,7 +1245,11 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
                         __atomic_add_fetch(&g_obb_cache_misses, 1ULL, __ATOMIC_RELAXED);
                         if (r == 30) {
                             e->valid = 1;
-                            memcpy(dst, e->hdr + (upos - e->lh_off), rem);
+                            g_obb_shared.lh_valid_cnt++;
+                            if (!g_obb_shared.lh_saved && g_obb_shared.lh_valid_cnt >= g_obb_shared.lh_cnt) {
+                                obb_save_lh_cache_locked();
+                            }
+                            sceClibMemcpy(dst, e->hdr + (upos - e->lh_off), rem);
                             sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
                             if (io_us_acc > 0) __atomic_add_fetch(&g_obb_read_us, io_us_acc, __ATOMIC_RELAXED);
                             return (ssize_t)rem;
@@ -1048,13 +1266,7 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
     // avoiding double-copy and keeping hot ZIP/asset header blocks resident in the LRU cache.
     if (rem >= OBB_DIRECT_THRESH) {
         int64_t first_blk = pos & ~((int64_t)OBB_BLK_SIZE - 1LL);
-        int cached = 0;
-        for (int i = 0; i < g_obb_shared.num_slots; i++) {
-            if (g_obb_shared.slots[i].valid && g_obb_shared.slots[i].off == first_blk) {
-                cached = 1;
-                break;
-            }
-        }
+        int cached = (g_obb_shared.num_slots > 0 && obb_slot_lookup_locked(first_blk) >= 0);
         if (!cached) {
             if (g_obb_shared.phys_pos != pos) {
                 SceOff sr = sceIoLseek(g_obb_shared.fd, (SceOff)pos, SCE_SEEK_SET);
@@ -1111,67 +1323,124 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
         size_t take = OBB_BLK_SIZE - blk_in;
         if (take > rem) take = rem;
 
-        ObbCacheSlot *hit = NULL;
-        int evict_idx = 0;
-        uint32_t min_lru = 0xFFFFFFFFu;
-        for (int i = 0; i < g_obb_shared.num_slots; i++) {
-            ObbCacheSlot *s = &g_obb_shared.slots[i];
-            if (s->valid && s->off == blk_off) {
-                hit = s;
-                break;
-            }
-            if (!s->valid) {
-                evict_idx = i;
-                min_lru = 0;
-            } else if (s->lru < min_lru) {
-                min_lru = s->lru;
-                evict_idx = i;
-            }
-        }
+        int hit_idx = obb_slot_lookup_locked(blk_off);
+        ObbCacheSlot *hit = (hit_idx >= 0) ? &g_obb_shared.slots[hit_idx] : NULL;
 
         if (hit) {
             hit->lru = ++g_obb_shared.lru_tick;
             __atomic_add_fetch(&g_obb_cache_hits, 1ULL, __ATOMIC_RELAXED);
         } else {
-            hit = &g_obb_shared.slots[evict_idx];
-            if (g_obb_shared.phys_pos != blk_off) {
-                SceOff sr = sceIoLseek(g_obb_shared.fd, (SceOff)blk_off, SCE_SEEK_SET);
-                __atomic_add_fetch(&g_obb_seeks, 1ULL, __ATOMIC_RELAXED);
-                if (sr < 0) {
-                    sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
-                    return total ? (ssize_t)total : -1;
+            if (blk_off == g_obb_shared.last_miss_blk_off + (int64_t)OBB_BLK_SIZE) {
+                g_obb_shared.seq_miss_streak++;
+            } else {
+                g_obb_shared.seq_miss_streak = 0;
+            }
+            g_obb_shared.last_miss_blk_off = blk_off;
+
+            int do_prefetch = (g_obb_shared.seq_miss_streak >= 2 &&
+                               g_obb_shared.prefetch_buf != NULL &&
+                               g_obb_shared.num_slots >= OBB_PREFETCH_BLKS &&
+                               blk_off + (int64_t)(OBB_PREFETCH_BLKS * OBB_BLK_SIZE) <= g_obb_shared.size &&
+                               obb_slot_lookup_locked(blk_off + (int64_t)OBB_BLK_SIZE) < 0 &&
+                               obb_slot_lookup_locked(blk_off + 2LL * (int64_t)OBB_BLK_SIZE) < 0 &&
+                               obb_slot_lookup_locked(blk_off + 3LL * (int64_t)OBB_BLK_SIZE) < 0);
+
+            if (do_prefetch) {
+                if (g_obb_shared.phys_pos != blk_off) {
+                    SceOff sr = sceIoLseek(g_obb_shared.fd, (SceOff)blk_off, SCE_SEEK_SET);
+                    __atomic_add_fetch(&g_obb_seeks, 1ULL, __ATOMIC_RELAXED);
+                    if (sr < 0) {
+                        sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                        return total ? (ssize_t)total : -1;
+                    }
+                    g_obb_shared.phys_pos = blk_off;
                 }
-                g_obb_shared.phys_pos = blk_off;
+                size_t want_pf = (size_t)OBB_PREFETCH_BLKS * OBB_BLK_SIZE;
+                uint64_t t0 = sceKernelGetProcessTimeWide();
+                int r = sceIoRead(g_obb_shared.fd, g_obb_shared.prefetch_buf, (SceSize)want_pf);
+                uint64_t t1 = sceKernelGetProcessTimeWide();
+                if (r <= 0) {
+                    sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                    return (r < 0 && total == 0) ? -1 : (ssize_t)total;
+                }
+                g_obb_shared.phys_pos += (int64_t)r;
+                if (t1 > t0) io_us_acc += (t1 - t0);
+                __atomic_add_fetch(&g_obb_cache_misses, 1ULL, __ATOMIC_RELAXED);
+                int got_blks = (int)(((size_t)r + OBB_BLK_SIZE - 1u) / OBB_BLK_SIZE);
+                if (got_blks > OBB_PREFETCH_BLKS) got_blks = OBB_PREFETCH_BLKS;
+                for (int b = 0; b < got_blks; b++) {
+                    int vidx = obb_pick_victim_slot_locked();
+                    ObbCacheSlot *vs = &g_obb_shared.slots[vidx];
+                    size_t boff = (size_t)b * OBB_BLK_SIZE;
+                    size_t blen = (size_t)r - boff;
+                    if (blen > OBB_BLK_SIZE) blen = OBB_BLK_SIZE;
+                    sceClibMemcpy(vs->data, g_obb_shared.prefetch_buf + boff, blen);
+                    vs->valid = 1;
+                    vs->off   = blk_off + (int64_t)boff;
+                    vs->len   = blen;
+                    vs->lru   = ++g_obb_shared.lru_tick;
+                    if (b == 0) hit = vs;
+                }
+                obb_slot_rebuild_hash_locked();
+            } else {
+                int evict_idx = obb_pick_victim_slot_locked();
+                hit = &g_obb_shared.slots[evict_idx];
+                int was_valid = hit->valid;
+                if (g_obb_shared.phys_pos != blk_off) {
+                    SceOff sr = sceIoLseek(g_obb_shared.fd, (SceOff)blk_off, SCE_SEEK_SET);
+                    __atomic_add_fetch(&g_obb_seeks, 1ULL, __ATOMIC_RELAXED);
+                    if (sr < 0) {
+                        sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                        return total ? (ssize_t)total : -1;
+                    }
+                    g_obb_shared.phys_pos = blk_off;
+                }
+                size_t want_blk = OBB_BLK_SIZE;
+                if (blk_off + (int64_t)want_blk > g_obb_shared.size) {
+                    want_blk = (size_t)(g_obb_shared.size - blk_off);
+                }
+                uint64_t t0 = sceKernelGetProcessTimeWide();
+                int r = sceIoRead(g_obb_shared.fd, hit->data, (SceSize)want_blk);
+                uint64_t t1 = sceKernelGetProcessTimeWide();
+                if (r <= 0) {
+                    sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                    return (r < 0 && total == 0) ? -1 : (ssize_t)total;
+                }
+                g_obb_shared.phys_pos += (int64_t)r;
+                if (t1 > t0) io_us_acc += (t1 - t0);
+                hit->valid = 1;
+                hit->off = blk_off;
+                hit->len = (size_t)r;
+                hit->lru = ++g_obb_shared.lru_tick;
+                if (was_valid) {
+                    obb_slot_rebuild_hash_locked();
+                } else {
+                    uint32_t h = obb_blk_hash_idx(blk_off);
+                    for (int p = 0; p < OBB_HASH_SIZE; p++) {
+                        uint32_t idx = (h + (uint32_t)p) & (OBB_HASH_SIZE - 1u);
+                        if (g_obb_shared.slot_hash[idx] < 0) {
+                            g_obb_shared.slot_hash[idx] = (int16_t)evict_idx;
+                            break;
+                        }
+                    }
+                }
+                __atomic_add_fetch(&g_obb_cache_misses, 1ULL, __ATOMIC_RELAXED);
             }
-            size_t want_blk = OBB_BLK_SIZE;
-            if (blk_off + (int64_t)want_blk > g_obb_shared.size) {
-                want_blk = (size_t)(g_obb_shared.size - blk_off);
-            }
-            uint64_t t0 = sceKernelGetProcessTimeWide();
-            int r = sceIoRead(g_obb_shared.fd, hit->data, (SceSize)want_blk);
-            uint64_t t1 = sceKernelGetProcessTimeWide();
-            if (r <= 0) {
-                sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
-                return (r < 0 && total == 0) ? -1 : (ssize_t)total;
-            }
-            g_obb_shared.phys_pos += (int64_t)r;
-            if (t1 > t0) io_us_acc += (t1 - t0);
-            hit->valid = 1;
-            hit->off = blk_off;
-            hit->len = (size_t)r;
-            hit->lru = ++g_obb_shared.lru_tick;
-            __atomic_add_fetch(&g_obb_cache_misses, 1ULL, __ATOMIC_RELAXED);
         }
 
         if (blk_in >= hit->len) break;
         if (dense_lh && !dense_lh->valid &&
             (int64_t)dense_lh->lh_off >= blk_off &&
             (int64_t)dense_lh->lh_off + 30LL <= blk_off + (int64_t)hit->len) {
-            memcpy(dense_lh->hdr, hit->data + ((int64_t)dense_lh->lh_off - blk_off), 30);
+            sceClibMemcpy(dense_lh->hdr, hit->data + ((int64_t)dense_lh->lh_off - blk_off), 30);
             dense_lh->valid = 1;
+            g_obb_shared.lh_valid_cnt++;
+            if (!g_obb_shared.lh_saved && g_obb_shared.lh_valid_cnt >= g_obb_shared.lh_cnt) {
+                obb_save_lh_cache_locked();
+            }
         }
         if (take > hit->len - blk_in) take = hit->len - blk_in;
-        memcpy(dst + total, hit->data + blk_in, take);
+        sceClibMemcpy(dst + total, hit->data + blk_in, take);
         pos += (int64_t)take;
         total += take;
         rem -= take;
@@ -1573,7 +1842,7 @@ int bionic_truncate(const char *path, off_t length) {
 
 // Regions handed out by bionic_mmap, so munmap only frees real allocation starts.
 #define MMAP_TRACK_MAX 4096
-static struct { void *base; size_t len; } g_mmap_regions[MMAP_TRACK_MAX];
+static struct { void *base; size_t len; SceUID mb_uid; } g_mmap_regions[MMAP_TRACK_MAX];
 static SceKernelLwMutexWork g_mmap_lock;
 static int g_mmap_lock_inited;
 
@@ -1610,7 +1879,7 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
         int idx = mmap_find_containing(addr, length);
         mmap_unlock();
         if (idx >= 0) {
-            memset(addr, 0, length);
+            sceClibMemset(addr, 0, length);
             return addr;
         }
         LOGE("mmap(MAP_FIXED %p, %u B) outside known regions", addr, (unsigned)length);
@@ -1618,7 +1887,22 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
         return MAP_FAILED_PTR;
     }
 
+    SceUID mb_uid = -1;
     void *mem = memalign(4096, length);
+    if (!mem) {
+        SceSize aligned_sz = (SceSize)((length + 4095u) & ~4095u);
+        SceUID uid = sceKernelAllocMemBlock("bionic_mmap", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, aligned_sz, NULL);
+        if (uid >= 0) {
+            if (sceKernelGetMemBlockBase(uid, &mem) >= 0 && mem) {
+                mb_uid = uid;
+                LOGI("[MEM] mmap(%u B) heap full -> MemBlock fallback uid=0x%x @ %p",
+                     (unsigned)length, (unsigned)uid, mem);
+            } else {
+                sceKernelFreeMemBlock(uid);
+                mem = NULL;
+            }
+        }
+    }
     if (!mem) {
         LOGE("mmap(%u B, fd=%d, off=%ld) OOM", (unsigned)length, fd, (long)offset);
         errno = ENOMEM;
@@ -1633,21 +1917,27 @@ void *bionic_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t 
                 if (r <= 0) break;
                 total += (size_t)r;
             }
-            if (total < length) memset((uint8_t *)mem + total, 0, length - total);
+            if (total < length) sceClibMemset((uint8_t *)mem + total, 0, length - total);
             if (length >= 1024 * 1024) {
                 LOGI("mmap(fd=%d, len=%u B, off=%ld) -> %p (read %u B)",
                      fd, (unsigned)length, (long)offset, mem, (unsigned)total);
             }
         } else {
-            memset(mem, 0, length);
+            sceClibMemset(mem, 0, length);
         }
         if (cur >= 0) bionic_lseek64(fd, cur, SEEK_SET);
-    } else {
-        memset(mem, 0, length);
+    } else if (mb_uid < 0) {
+        // SceKernelAllocMemBlock pages are zeroed by kernel; only zero heap memalign blocks.
+        sceClibMemset(mem, 0, length);
     }
     mmap_lock();
     for (int i = 0; i < MMAP_TRACK_MAX; i++) {
-        if (!g_mmap_regions[i].base) { g_mmap_regions[i].base = mem; g_mmap_regions[i].len = length; break; }
+        if (!g_mmap_regions[i].base) {
+            g_mmap_regions[i].base = mem;
+            g_mmap_regions[i].len = length;
+            g_mmap_regions[i].mb_uid = mb_uid;
+            break;
+        }
     }
     mmap_unlock();
     return mem;
@@ -1661,9 +1951,13 @@ int bionic_munmap(void *addr, size_t length) {
         if (g_mmap_regions[i].base == addr) { whole = i; break; }
     }
     if (whole >= 0 && length >= g_mmap_regions[whole].len) {
+        SceUID uid = g_mmap_regions[whole].mb_uid;
         g_mmap_regions[whole].base = NULL;
+        g_mmap_regions[whole].len = 0;
+        g_mmap_regions[whole].mb_uid = -1;
         mmap_unlock();
-        free(addr);
+        if (uid >= 0) sceKernelFreeMemBlock(uid);
+        else free(addr);
         return 0;
     }
     mmap_unlock();

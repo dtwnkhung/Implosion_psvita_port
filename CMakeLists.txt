@@ -28,9 +28,9 @@ if(IMPL_TEST_HARNESS)
   add_definitions(-DIMPL_TEST_HARNESS=1)
 endif()
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu11 -O2 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu++17 -O2 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections -Wl,--defsym=__sce_headroom=0x10000")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu11 -O3 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu++17 -O3 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections -Wl,--wrap=memcpy,--wrap=memmove,--wrap=memset -Wl,--defsym=__sce_headroom=0x10000")
 
 set(KUBRIDGE_STUB "${CMAKE_SOURCE_DIR}/build_third_party/kubridge/stubs/libkubridge_stub.a")
 
@@ -47,6 +47,7 @@ add_executable(${PROJECT_NAME}
   src/reimpl/bionic_pthread.c
   src/reimpl/bionic_sys.c
   src/reimpl/android_ndk.c
+  src/reimpl/astc_decode.cpp
   src/reimpl/egl_shim.c
   src/reimpl/glsl3_to_100.c
   src/reimpl/fmod_vita.c

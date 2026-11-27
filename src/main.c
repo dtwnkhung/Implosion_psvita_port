@@ -9,11 +9,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <psp2/ctrl.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <psp2/sysmodule.h>
+
+void *__wrap_memcpy(void *dest, const void *src, size_t n) {
+    return sceClibMemcpy(dest, src, n);
+}
+void *__wrap_memmove(void *dest, const void *src, size_t n) {
+    return sceClibMemmove(dest, src, n);
+}
+void *__wrap_memset(void *s, int c, size_t n) {
+    return sceClibMemset(s, c, n);
+}
 
 // Tuned in M5 (reduced from 264 MB -> 224 MB; Chapter 1 peak heap_used = 155 MB):
 // leaves ~77 MB OS LPDDR free alongside lean vitaGL pools (ram=20MB, cdram=64MB, phycont=16MB).

@@ -141,7 +141,8 @@ static inline vita_sem_impl *ensure_sem(bionic_sem_t *s) {
 int bionic_pthread_create(pthread_t *thread, const bionic_pthread_attr_t *attr, void *(*start)(void *), void *arg) {
     pthread_attr_t a;
     pthread_attr_init(&a);
-    size_t stksz = (attr && attr->stack_size >= 64 * 1024) ? attr->stack_size : (512 * 1024);
+    size_t stksz = (attr && attr->stack_size > 0) ? attr->stack_size : (256 * 1024);
+    if (stksz < 128 * 1024) stksz = 128 * 1024;
     if (stksz > 2 * 1024 * 1024) stksz = 2 * 1024 * 1024;
     pthread_attr_setstacksize(&a, stksz);
     if (attr && (attr->flags & BIONIC_DETACHED_FLAG)) {
@@ -193,7 +194,7 @@ int bionic_pthread_getattr_np(pthread_t thread, bionic_pthread_attr_t *attr) {
 int bionic_pthread_attr_init(bionic_pthread_attr_t *attr) {
     if (!attr) return EINVAL;
     memset(attr, 0, sizeof(*attr));
-    attr->stack_size = 512 * 1024;
+    attr->stack_size = 256 * 1024;
     return 0;
 }
 int bionic_pthread_attr_destroy(bionic_pthread_attr_t *attr) { (void)attr; return 0; }
@@ -215,7 +216,7 @@ int bionic_pthread_attr_setstacksize(bionic_pthread_attr_t *attr, size_t stacksi
 }
 int bionic_pthread_attr_getstacksize(const bionic_pthread_attr_t *attr, size_t *stacksize) {
     if (!attr || !stacksize) return EINVAL;
-    *stacksize = attr->stack_size ? attr->stack_size : (512 * 1024);
+    *stacksize = attr->stack_size ? attr->stack_size : (256 * 1024);
     return 0;
 }
 int bionic_pthread_attr_getstack(const bionic_pthread_attr_t *attr, void **stackaddr, size_t *stacksize) {
