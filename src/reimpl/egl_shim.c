@@ -142,6 +142,9 @@ void egl_shim_ensure_vgl_init(void) {
         0,
         SCE_GXM_MULTISAMPLE_NONE
     );
+    // Recompress non-native compressed formats (e.g. ETC1 with SAFE_ETC1=1) to hardware DXT1/DXT5
+    // (same 4bpp/8bpp VRAM footprint on real Vita SGX543 and supported by Vita3K Metal)
+    glHint(GL_TEXTURE_COMPRESSION_HINT, GL_NICEST);
     LOGI("vitaGL initialized: renderer=\"%s\" (%dx%d)", (const char *)glGetString(GL_RENDERER), g_disp_w, g_disp_h);
     vita_overlay_set_viewport(g_disp_w, g_disp_h);
     vita_overlay_init();
