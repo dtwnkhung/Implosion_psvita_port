@@ -41,6 +41,7 @@ endif()
 add_executable(${PROJECT_NAME}
   src/main.c
   src/loader/so_util.c
+  src/loader/unlock_hooks.c
   src/reimpl/logger.c
   src/reimpl/bionic_errno.c
   src/reimpl/bionic_io.c

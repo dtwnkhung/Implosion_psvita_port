@@ -27,8 +27,9 @@ int astc_decode_and_downscale(
     int *out_nw, int *out_nh,
     int *out_has_alpha);
 
-// Packs RGBA8888 into RGB565 (safe in-place when (void *)rgb565 == (void *)rgba).
-void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, size_t npix);
+// Packs RGBA8888 into RGB565 with 4x4 ordered Bayer dithering to prevent 16-bit banding
+// (safe in-place when (const void *)rgb565 == (const void *)rgba).
+void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, int w, int h);
 
 #ifdef __cplusplus
 }

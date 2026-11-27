@@ -1,45 +1,36 @@
-# Hàng đợi kiểm thử máy thật PS Vita — M10 (`hw_run_8`)
+# Hàng đợi kiểm thử máy thật PS Vita — M11 (`hw_run_9`)
 
 - **Ngày cập nhật**: 2026-11-27
-- **Kết quả xác nhận từ `hw_run_7` (M9 S1–S4)**:
-  - **S1 / S4 Màn 2 (`L01S02` - Neuroplasticity)**: vào, chơi hoàn chỉnh & quay lại Stage Select (`swap=10714..11864`) ở **`50–59,9 FPS`**, `rebased miss=0` ở combat, `Boot-to-frame1` giảm `51,8 → 27,0 s`.
-  - **Vấn đề chuyển sang M10**:
-    1. **Màn 3 (`L01S03`) crash OOM** (`psp2core-1795756946-0x0003bc2a7f-eboot.bin.psp2dmp`): `ASTCenc` xin 2 buffer RGBA32 `16 MB` khi `brk` Newlib chạm `211,1/224 MB` + `vsnprintf("%zu")` segfault trong `strlen`.
-    2. **Load còn chậm** (`Boot 27,0 s`, `Menu 86,9 s`, `Stage 2 79,2 s`, `Map return 60,9 s`) do `ASTCenc` CPU (~48–67 s/cảnh) + ~7.600 OBB seek Pass 1/Menu.
-- **Bản dựng release M10 cho `hw_run_8` (`IMPL_TEST_HARNESS=OFF`)**: `build_vita/implosion_vita.self` (`eboot.bin`), `build_vita/implosion_vita.vpk` (giữ nguyên OBB `3.090.964.667 B` đã chép từ M9).
+- **Kết quả xác nhận từ `hw_run_8` (M10)**:
+  - Màn 3 (`L01S03`) mượt và hết OOM, nhưng `render_scale=75` + `QUALITY_SETTINGS=0 (Low)` + `max_3d_tex_dim=256` + `RGB565` không dither làm đồ hoạ xuống cấp rõ rệt.
+- **Bản dựng release M11 cho `hw_run_9` (`IMPL_TEST_HARNESS=OFF`)**:
+  - `build_vita/implosion_vita.self` -> `/Volumes/VITA/app/IMPL00001/eboot.bin` (`801.669 B`, MD5 `0313f0892503704c74988278f9643d09`)
+  - `build_vita/implosion_vita.vpk` -> `/Volumes/VITA/vita-ports/implosion_vita.vpk` (`1.118.093 B`, MD5 `e0408e8fef14b19e0901ee3867e0ce6e`)
+  - Giữ nguyên OBB `main.200463000.com.rayark.implosion.obb` (`3.090.964.667 B`).
 - **QUY TẮC BẮT BUỘC VỚI `/Volumes/VITA`**:
-  - Chỉ được ghi vào đúng 2 thư mục `/Volumes/VITA/app/IMPL00001/` và `/Volumes/VITA/data/implosion/`.
-  - **KHÔNG** chạm `/Volumes/VITA/data/implosion/files/user_profile.json` (save tiến độ của người dùng).
+  - Không chạm `/Volumes/VITA/data/implosion/files/user_profile.json` và không đụng `implosion_vita_1512.vpk`.
 
 ---
 
-## Bước 1: Quy trình kiểm thử trên PS Vita thật (`hw_run_8` — M10-1..M10-3)
+## Bước 1: Quy trình kiểm thử trên PS Vita thật (`hw_run_9` — M11)
 
-1. **Lần chạy 1 (Cold cache — `obb_lh_cache.bin` & `tex_cache/v1/` vừa khởi tạo)**:
-   - Xác nhận boot vào Menu mượt (chưa có `obb_lh_cache.bin` ở lần đầu, nhưng Pass 1+2 đã giảm nhiều nhờ LRU `8 MB` MemBlock + `256 KB` prefetch; cuối boot ghi xong `obb_lh_cache.bin`).
-   - Quan sát thời gian vào **Menu** (không còn stall ~48 s của `ASTCenc`).
-   - Kiểm tra trực quan màu sắc/alpha/font của Menu, Stage Select, và icon UI (vì chuyển từ `ASTCenc` sang `astc_decode.cpp` `RGB565`/`RGBA8`).
-2. **Màn 3 Chapter 1 (`L01S03` - Synapse on Fire)**:
-   - Từ Chapter 1 map → chọn **Màn 3 (`L01S03`)** → xác nhận **nạp thẳng vào gameplay 3D Màn 3**, KHÔNG còn `psp2core` OOM crash!
-   - Chơi combat Màn 3, kiểm tra FPS, âm thanh, màu sắc mô hình/hiệu ứng, và `[VRAM]`/`[MEM]` headroom (`heap_used`, `sys_lpddr`, `vgl_vram`).
-3. **Lần chạy 2 (Warm cache — thoát game và mở lại)**:
-   - Kiểm tra `ux0:data/implosion/obb_lh_cache.bin` (`241 KB`) và `ux0:data/implosion/tex_cache/v1/*.vtex` tồn tại.
-   - Đo lại thời gian **Boot-to-frame1**, **Menu load**, **Stage 2 (`L01S02`)** và **Stage 3 (`L01S03`)**: kỳ vọng Boot Pass 1+2 gần 0 ms OBB seek và thời gian load Menu/Stage rút ngắn mạnh nhiều lần.
+1. **Đồ hoạ `960×544` Medium + Cache `tex_cache/v3`**:
+   - Vào `OPTIONS`, xác nhận `QUALITY` tự chuyển sang `MEDIUM` (nhờ `IMPL_M11_QUALITY_RESET=1` nâng cấp một lần từ `0 -> 1`).
+   - Quan sát UI, chữ, chân dung Warmech (`RGBA8`) và cảnh 3D (`RGB565` Bayer 4×4 dither + `512px`, `tracked` kỳ vọng ~`51–52 MB`).
+   - So sánh thời gian nạp lại sau khi cache mới `ux0:data/implosion/tex_cache/v3/*.vtex` được sinh ở lần chạy đầu.
+2. **Kiểm tra mở khoá toàn bộ menu & giáp**:
+   - Từ Title → `CAMPAIGN`: vào thẳng World Map (`CHAPTER 1–4`, `CHAPTER J` mở hoàn toàn, chuyển được độ khó `HARD`/`EXPERT`).
+   - Kiểm tra màn hình `WARMECH SELECTION` (cả Campaign lẫn `EXTRA -> PILOT PROGRAM`): `AVALON`, `CRIMSON` (`LV 15`), và `JONATHAN` (`LV 30`) đều đã mở khoá.
+   - Chơi `L01S01`, `L01S02`, `L01S03` bằng Avalon/Crimson; lưu ý **56 cảnh còn lại (`L01S04..L04S10`, `P01..P03`, `J01`)** đều bị thiếu mảnh `.split*` từ XAPK `1.5.6` nguồn nên `OBB-IO` sẽ fast-fail khi thử nạp dữ liệu từ `sharedassets12/14/25/31/39` hoặc các file `level` thiếu shard.
 
 ---
 
-## Bước 2: Thu hồi bằng chứng sau `hw_run_8` (`analysis/hw_run_8/`)
+## Bước 2: Thu hồi bằng chứng sau `hw_run_9` (`analysis/hw_run_9/`)
 
 ```bash
-mkdir -p analysis/hw_run_8
-cp /Volumes/VITA/data/implosion/boot.log analysis/hw_run_8/boot.log
-cp /Volumes/VITA/data/implosion/files/playerprefs.ini analysis/hw_run_8/playerprefs.ini 2>/dev/null || true
-ls -lh /Volumes/VITA/data/implosion/obb_lh_cache.bin /Volumes/VITA/data/implosion/tex_cache/v1 | head -n 30
-ls -la /Volumes/VITA/data/psp2core-*.psp2dmp 2>/dev/null && cp /Volumes/VITA/data/psp2core-*.psp2dmp analysis/hw_run_8/ || echo "0 psp2core"
-
-echo "=== KIỂM TRA M10 hw_run_8 ==="
-grep -E '\[OBB-IO\]|\[SHADER\] Boot-to-frame1|\[LOADPROF\].*SUMMARY|\[ASTC-TEX\]|L01S03|L01S02' analysis/hw_run_8/boot.log | head -n 60
-grep -E '\[PERF\]|\[VRAM\]|\[MEM\]' analysis/hw_run_8/boot.log | tail -n 50
-echo -n "OOM/Could not allocate: "; grep -c "Could not allocate" analysis/hw_run_8/boot.log || true
-echo -n "GL_INVALID_ENUM: ";        grep -c "GL_INVALID_ENUM" analysis/hw_run_8/boot.log || true
+mkdir -p analysis/hw_run_9
+cp /Volumes/VITA/data/implosion/boot.log analysis/hw_run_9/boot.log
+cp /Volumes/VITA/data/implosion/files/playerprefs.ini analysis/hw_run_9/playerprefs.ini 2>/dev/null || true
+ls -la /Volumes/VITA/data/psp2core-*.psp2dmp 2>/dev/null && cp /Volumes/VITA/data/psp2core-*.psp2dmp analysis/hw_run_9/ || echo "0 psp2core"
+grep -E '\[UNLOCK\]|\[VRAM\]|\[PERF\]|QUALITY|OBB-IO' analysis/hw_run_9/boot.log | tail -n 60
 ```

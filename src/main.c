@@ -1,4 +1,5 @@
 #include "loader/so_util.h"
+#include "loader/unlock_hooks.h"
 #include "reimpl/dynlib.h"
 #include "reimpl/egl_shim.h"
 #include "reimpl/input_vita.h"
@@ -90,6 +91,7 @@ int main(int argc, char *argv[]) {
     so_initialize(&g_mod_unity);
     so_initialize(&g_mod_il2cpp);
     LOGI("All .so .init_array constructors completed.");
+    il2cpp_unlock_hooks_install(&g_mod_il2cpp);
 
     unity_jni_init();
 

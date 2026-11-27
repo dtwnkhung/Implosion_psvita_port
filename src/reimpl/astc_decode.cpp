@@ -394,12 +394,36 @@ extern "C" int astc_decode_and_downscale(
     return 1;
 }
 
-extern "C" void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, size_t npix) {
-    if (!rgba || !rgb565) return;
-    for (size_t i = 0; i < npix; i++) {
-        uint8_t r = rgba[i * 4u + 0u];
-        uint8_t g = rgba[i * 4u + 1u];
-        uint8_t b = rgba[i * 4u + 2u];
-        rgb565[i] = (uint16_t)(((uint16_t)(r & 0xF8u) << 8) | ((uint16_t)(g & 0xFCu) << 3) | (uint16_t)(b >> 3));
+extern "C" void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, int w, int h) {
+    if (!rgba || !rgb565 || w <= 0 || h <= 0) return;
+    // Zero-mean 4x4 Bayer dithering offsets for 5-bit (-3..+4) and 6-bit (-2..+1) channels.
+    static const int8_t bayer_rb[4][4] = {
+        { -4,  0, -3,  1 },
+        {  2, -2,  3, -1 },
+        { -2,  1, -4,  0 },
+        {  3, -1,  2, -3 },
+    };
+    static const int8_t bayer_g[4][4] = {
+        { -2,  0, -1,  1 },
+        {  1, -1,  2,  0 },
+        { -1,  1, -2,  0 },
+        {  2,  0,  1, -1 },
+    };
+    for (int y = 0; y < h; y++) {
+        const int8_t *row_rb = bayer_rb[y & 3];
+        const int8_t *row_g  = bayer_g[y & 3];
+        size_t base = (size_t)y * (size_t)w;
+        for (int x = 0; x < w; x++) {
+            size_t i = base + (size_t)x;
+            int drb = row_rb[x & 3];
+            int dg  = row_g[x & 3];
+            int r = (int)rgba[i * 4u + 0u] + drb;
+            int g = (int)rgba[i * 4u + 1u] + dg;
+            int b = (int)rgba[i * 4u + 2u] + drb;
+            r = (r < 0) ? 0 : (r > 255 ? 255 : r);
+            g = (g < 0) ? 0 : (g > 255 ? 255 : g);
+            b = (b < 0) ? 0 : (b > 255 ? 255 : b);
+            rgb565[i] = (uint16_t)(((uint16_t)(r & 0xF8) << 8) | ((uint16_t)(g & 0xFC) << 3) | (uint16_t)(b >> 3));
+        }
     }
 }

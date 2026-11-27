@@ -1,4 +1,5 @@
 #include "reimpl/prefs_store.h"
+#include "reimpl/egl_shim.h"
 #include "reimpl/logger.h"
 
 #include <stdio.h>
@@ -65,16 +66,56 @@ void prefs_store_load(void) {
         fclose(f);
         LOGI("[SAVE] Loaded %d PlayerPrefs entries from %s", count, PREFS_PATH);
     }
-    // Default PS Vita quality to Low (0) on fresh install when QUALITY_SETTINGS is not yet saved (P5).
-    // Implosion's QualityManager::Awake hardcodes PlayerPrefs.GetInt("QUALITY_SETTINGS", 1) with no
-    // device/RAM auto-detection; seeding only when absent preserves any user choice toggled in OPTIONS.
-    if (find_entry("QUALITY_SETTINGS") < 0) {
+    // Sync Unity's saved Screenmanager resolution with egl_shim's active display resolution
+    // so upgrading from a scaled build (e.g. 720x408) or Low RT (628x356) to native 960x544 applies cleanly.
+    int synced = 0;
+    {
+        int dw = egl_shim_get_display_width();
+        int dh = egl_shim_get_display_height();
+        int wi = find_entry("Screenmanager Resolution Width");
+        int hi = find_entry("Screenmanager Resolution Height");
+        if (wi >= 0 && atoi(g_prefs[wi].val) != dw) {
+            snprintf(g_prefs[wi].val, sizeof(g_prefs[wi].val), "%d", dw);
+            LOGI("[QUALITY] Synced Screenmanager Resolution Width -> %d", dw);
+            synced = 1;
+        }
+        if (hi >= 0 && atoi(g_prefs[hi].val) != dh) {
+            snprintf(g_prefs[hi].val, sizeof(g_prefs[hi].val), "%d", dh);
+            LOGI("[QUALITY] Synced Screenmanager Resolution Height -> %d", dh);
+            synced = 1;
+        }
+    }
+    // One-time M11 migration: M8-M10 seeded QUALITY_SETTINGS=0 (Low, 628x356 RT) on Vita.
+    // Restore Medium (1 -> full 960x544 panel resolution) once per upgrade while still
+    // honoring any subsequent user change inside OPTIONS.
+    int qi = find_entry("QUALITY_SETTINGS");
+    if (find_entry("IMPL_M11_QUALITY_RESET") < 0) {
+        int mi = alloc_entry("IMPL_M11_QUALITY_RESET");
+        if (mi >= 0) {
+            g_prefs[mi].type = 'i';
+            snprintf(g_prefs[mi].val, sizeof(g_prefs[mi].val), "1");
+        }
+        if (qi < 0 || atoi(g_prefs[qi].val) == 0) {
+            int idx = (qi >= 0) ? qi : alloc_entry("QUALITY_SETTINGS");
+            if (idx >= 0) {
+                g_prefs[idx].type = 'i';
+                snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "1");
+                LOGI("[QUALITY] %s QUALITY_SETTINGS=1 (Medium) for native Vita resolution",
+                     (qi >= 0) ? "Upgraded M8/M10 Low->" : "Seeded default");
+                synced = 1;
+            }
+        }
+    } else if (qi < 0) {
         int idx = alloc_entry("QUALITY_SETTINGS");
         if (idx >= 0) {
             g_prefs[idx].type = 'i';
-            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "0");
-            LOGI("[QUALITY] Seeded default QUALITY_SETTINGS=0 (Low) for fresh Vita install");
+            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "1");
+            LOGI("[QUALITY] Seeded default QUALITY_SETTINGS=1 (Medium) for native Vita resolution");
+            synced = 1;
         }
+    }
+    if (synced) {
+        prefs_store_save();
     }
 }
 
