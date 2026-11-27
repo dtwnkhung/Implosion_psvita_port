@@ -460,6 +460,8 @@ typedef struct {
     ObbBrokenSetInfo broken_sets[OBB_MAX_BROKEN_SETS];
     int              broken_shard_cnt;
     ObbBrokenShard   broken_shards[OBB_MAX_BROKEN_SHARDS];
+    char             last_broken_asset[64];
+    uint64_t         last_broken_us;
 } SharedObbCache;
 
 static SharedObbCache g_obb_shared = { .fd = -1 };
@@ -505,6 +507,18 @@ void bionic_io_get_obb_stats(BionicObbIoStats *out) {
 
 void bionic_io_set_obb_activity_cb(bionic_obb_activity_cb_t cb) {
     g_obb_activity_cb = cb;
+}
+
+int bionic_io_get_recent_broken_asset(char *out, size_t out_sz, uint64_t *out_us) {
+    if (!g_obb_shared.mtx_init) return 0;
+    sceKernelLockLwMutex(&g_obb_shared.mtx, 1, NULL);
+    int ok = (g_obb_shared.last_broken_us != 0ULL && g_obb_shared.last_broken_asset[0] != '\0');
+    if (ok) {
+        if (out && out_sz > 0) snprintf(out, out_sz, "%s", g_obb_shared.last_broken_asset);
+        if (out_us) *out_us = g_obb_shared.last_broken_us;
+    }
+    sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+    return ok;
 }
 
 static void ensure_fd_mtx(void) {
@@ -803,10 +817,17 @@ static int obb_is_broken_split_payload_locked(int64_t pos, size_t count) {
         }
     }
     if (pos >= sh->data_off && pos < sh->end_off) {
-        if (sh->set_idx < (uint16_t)g_obb_shared.broken_set_cnt && !g_obb_shared.broken_sets[sh->set_idx].logged) {
-            g_obb_shared.broken_sets[sh->set_idx].logged = 1;
-            LOGW("[OBB-IO] Fast-failing payload read into incomplete split asset '%s' (missing shard(s); prevents SD retry storm)",
-                 g_obb_shared.broken_sets[sh->set_idx].name);
+        if (sh->set_idx < (uint16_t)g_obb_shared.broken_set_cnt) {
+            const char *full = g_obb_shared.broken_sets[sh->set_idx].name;
+            const char *slash = strrchr(full, '/');
+            const char *short_name = slash ? (slash + 1) : full;
+            snprintf(g_obb_shared.last_broken_asset, sizeof(g_obb_shared.last_broken_asset), "%s", short_name);
+            g_obb_shared.last_broken_us = sceKernelGetProcessTimeWide();
+            if (!g_obb_shared.broken_sets[sh->set_idx].logged) {
+                g_obb_shared.broken_sets[sh->set_idx].logged = 1;
+                LOGW("[OBB-IO] Fast-failing payload read into incomplete split asset '%s' (missing shard(s); prevents SD retry storm)",
+                     full);
+            }
         }
         __atomic_add_fetch(&g_obb_fastfails, 1ULL, __ATOMIC_RELAXED);
         return 1;

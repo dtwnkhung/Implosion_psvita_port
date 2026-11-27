@@ -59,6 +59,9 @@ void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
                                 uint32_t free_cdram_mb, uint32_t heap_used_mb,
                                 const VitaOverlaySavedState *saved);
 
+// Clear bottom-center warning when an OBB split asset is incomplete in a mirror OBB (does NOT swap itself)
+void vita_overlay_draw_obb_error_banner(const char *asset_name, const VitaOverlaySavedState *saved);
+
 #ifdef __cplusplus
 }
 #endif

@@ -3336,6 +3336,17 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                                          (uint32_t)(obb_now_b / (1024ULL * 1024ULL)), 0, &st);
     }
 
+    {
+        char broken_name[64];
+        uint64_t broken_us = 0;
+        if (bionic_io_get_recent_broken_asset(broken_name, sizeof(broken_name), &broken_us) &&
+            now >= broken_us && (now - broken_us) < 15000000ULL) {
+            VitaOverlaySavedState st;
+            capture_overlay_state(&st);
+            vita_overlay_draw_obb_error_banner(broken_name, &st);
+        }
+    }
+
     if (g_show_perf_hud) {
         VitaOverlaySavedState st;
         capture_overlay_state(&st);

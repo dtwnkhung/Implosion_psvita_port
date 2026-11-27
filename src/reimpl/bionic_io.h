@@ -75,6 +75,7 @@ void bionic_io_remap_path(const char *in, char *out, size_t out_sz);
 uint64_t bionic_io_get_obb_read_bytes(void);
 void bionic_io_get_obb_stats(BionicObbIoStats *out);
 void bionic_io_set_obb_activity_cb(bionic_obb_activity_cb_t cb);
+int  bionic_io_get_recent_broken_asset(char *out, size_t out_sz, uint64_t *out_us);
 
 int bionic_io_is_obb_file(FILE *f);
 

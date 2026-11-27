@@ -516,3 +516,23 @@ void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
 
     ovl_flush(saved, 0);
 }
+
+void vita_overlay_draw_obb_error_banner(const char *asset_name, const VitaOverlaySavedState *saved) {
+    if (!g_ovl_ready || !asset_name || !asset_name[0]) return;
+    g_nverts = 0;
+
+    float px = 140.0f, py = 370.0f, pw = 680.0f, ph = 58.0f;
+    ovl_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 255, 160, 40, 235);
+    ovl_rect(px, py, pw, ph, 38, 10, 12, 238);
+
+    char l1[96];
+    snprintf(l1, sizeof(l1), "OBB ASSET INCOMPLETE: %.48s", asset_name);
+    const char *l2 = "MISSING SHARD IN MIRROR OBB - CLEAN OBB REQUIRED";
+
+    float w1 = ovl_text_width(l1, 1.8f);
+    float w2 = ovl_text_width(l2, 1.4f);
+    ovl_text(px + (pw - w1) * 0.5f, py + 11.0f, 1.8f, l1, 255, 215, 110, 255);
+    ovl_text(px + (pw - w2) * 0.5f, py + 34.0f, 1.4f, l2, 225, 225, 230, 245);
+
+    ovl_flush(saved, 0);
+}
