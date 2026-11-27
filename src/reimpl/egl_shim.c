@@ -749,16 +749,18 @@ static uint32_t g_rebase_cache_misses = 0;
 static uint32_t g_rebase_dyn_skips = 0;
 
 // Static EBO rebase cache (eliminates per-frame CPU index scans & circular-pool uploads on Cortex-A9;
-// 512 slots / 1024 EBOs / 4 MB budget eliminates boss-room thrashing seen in hw_run_2)
-#define EBO_GEN_SLOTS        1024
-#define REBASE_CACHE_SLOTS   512
+// 1024 slots / 4096 EBOs / 4 MB budget + tombstone slot reclamation & streaming EBO separation)
+#define EBO_GEN_SLOTS        4096
+#define REBASE_CACHE_SLOTS   1024
 #define REBASE_EBO_BUDGET_B  (4u * 1024u * 1024u)
+#define EBO_TOMBSTONE        0xFFFFFFFFu
 
 typedef struct {
     GLuint   ebo;
     uint32_t gen;
     uint16_t cached_cnt; // active entries in g_rebase_cache for this EBO
     uint8_t  is_dynamic; // 1 = streaming/dynamic low-index EBO (skip readback & cache)
+    uint8_t  is_streaming; // 1 = non-STATIC_DRAW or updated >=4 times (never pollute static cache)
     uint8_t  seen_high;  // 1 = ever observed imin >= 64 on this EBO
 } EboGenRec;
 
@@ -780,27 +782,43 @@ static uint32_t     g_rebase_lru_tick  = 0;
 static uint32_t     g_rebase_ebo_bytes = 0;
 
 static EboGenRec *ebo_find_or_add(GLuint ebo) {
-    if (!ebo) return NULL;
+    if (!ebo || ebo == EBO_TOMBSTONE) return NULL;
     uint32_t h = (ebo * 2654435761u) & (EBO_GEN_SLOTS - 1u);
-    for (int p = 0; p < 16; p++) {
+    int first_tomb = -1;
+    for (int p = 0; p < 32; p++) {
         uint32_t idx = (h + (uint32_t)p) & (EBO_GEN_SLOTS - 1u);
         if (g_ebo_gen[idx].ebo == ebo) return &g_ebo_gen[idx];
-        if (g_ebo_gen[idx].ebo == 0) {
-            g_ebo_gen[idx].ebo = ebo;
-            g_ebo_gen[idx].gen = 1;
-            g_ebo_gen[idx].cached_cnt = 0;
-            g_ebo_gen[idx].is_dynamic = 0;
-            g_ebo_gen[idx].seen_high = 0;
-            return &g_ebo_gen[idx];
+        if (g_ebo_gen[idx].ebo == EBO_TOMBSTONE) {
+            if (first_tomb < 0) first_tomb = (int)idx;
+            continue;
         }
+        if (g_ebo_gen[idx].ebo == 0) {
+            uint32_t slot = (first_tomb >= 0) ? (uint32_t)first_tomb : idx;
+            g_ebo_gen[slot].ebo = ebo;
+            g_ebo_gen[slot].gen = 1;
+            g_ebo_gen[slot].cached_cnt = 0;
+            g_ebo_gen[slot].is_dynamic = 0;
+            g_ebo_gen[slot].is_streaming = 0;
+            g_ebo_gen[slot].seen_high = 0;
+            return &g_ebo_gen[slot];
+        }
+    }
+    if (first_tomb >= 0) {
+        g_ebo_gen[first_tomb].ebo = ebo;
+        g_ebo_gen[first_tomb].gen = 1;
+        g_ebo_gen[first_tomb].cached_cnt = 0;
+        g_ebo_gen[first_tomb].is_dynamic = 0;
+        g_ebo_gen[first_tomb].is_streaming = 0;
+        g_ebo_gen[first_tomb].seen_high = 0;
+        return &g_ebo_gen[first_tomb];
     }
     return NULL;
 }
 
 static EboGenRec *ebo_find(GLuint ebo) {
-    if (!ebo) return NULL;
+    if (!ebo || ebo == EBO_TOMBSTONE) return NULL;
     uint32_t h = (ebo * 2654435761u) & (EBO_GEN_SLOTS - 1u);
-    for (int p = 0; p < 16; p++) {
+    for (int p = 0; p < 32; p++) {
         uint32_t idx = (h + (uint32_t)p) & (EBO_GEN_SLOTS - 1u);
         if (g_ebo_gen[idx].ebo == ebo) return &g_ebo_gen[idx];
         if (g_ebo_gen[idx].ebo == 0) return NULL;
@@ -808,19 +826,25 @@ static EboGenRec *ebo_find(GLuint ebo) {
     return NULL;
 }
 
-static void ebo_invalidate(GLuint ebo, int is_delete, GLenum usage_hint) {
-    if (!ebo) return;
-    EboGenRec *rec = is_delete ? ebo_find(ebo) : ebo_find_or_add(ebo);
-    uint16_t had_cached = 1;
+static void ebo_invalidate(GLuint ebo, int is_delete, GLenum usage_hint, int only_if_tracked) {
+    if (!ebo || ebo == EBO_TOMBSTONE) return;
+    EboGenRec *rec = (is_delete || only_if_tracked) ? ebo_find(ebo) : ebo_find_or_add(ebo);
+    uint16_t had_cached = 0;
     if (rec) {
         had_cached = rec->cached_cnt;
         rec->gen++;
         if (rec->gen == 0) rec->gen = 1;
         if (is_delete) {
+            rec->ebo = EBO_TOMBSTONE;
+            rec->gen = 0;
             rec->is_dynamic = 0;
+            rec->is_streaming = 0;
             rec->seen_high = 0;
-        } else if (!rec->seen_high) {
+        } else {
             if ((usage_hint != 0 && usage_hint != GL_STATIC_DRAW) || rec->gen >= 4u) {
+                rec->is_streaming = 1;
+            }
+            if (rec->is_streaming && !rec->seen_high) {
                 rec->is_dynamic = 1;
             }
         }
@@ -942,7 +966,7 @@ static void buf_ring_reset(GLuint buf) {
 static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
     if (bufs) {
         for (GLsizei i = 0; i < n; i++) {
-            ebo_invalidate(bufs[i], 1, 0);
+            ebo_invalidate(bufs[i], 1, 0, 0);
             buf_ring_reset(bufs[i]);
             vram_buf_del(bufs[i]);
             if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
@@ -996,7 +1020,7 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
     }
     if (is_copy_buf_target(target)) {
         GLuint cb = get_copy_buf(target);
-        ebo_invalidate(cb, 0, usage);
+        ebo_invalidate(cb, 0, usage, 1);
         buf_ring_reset(cb);
         vram_buf_set(cb, (size > 0) ? (uint32_t)size : 0u);
         glBindBuffer(GL_ARRAY_BUFFER, cb);
@@ -1009,7 +1033,7 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
         vram_buf_set(g_bound_array_buf, (size > 0) ? (uint32_t)size : 0u);
     }
     if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) {
-        ebo_invalidate(g_bound_ebo, 0, usage);
+        ebo_invalidate(g_bound_ebo, 0, usage, 0);
         buf_ring_reset(g_bound_ebo);
         vram_buf_set(g_bound_ebo, (size > 0) ? (uint32_t)size : 0u);
     }
@@ -1019,13 +1043,13 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
 static void gl_shim_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
     if (is_copy_buf_target(target)) {
         GLuint cb = get_copy_buf(target);
-        ebo_invalidate(cb, 0, 0);
+        ebo_invalidate(cb, 0, 0, 1);
         glBindBuffer(GL_ARRAY_BUFFER, cb);
         glBufferSubData(GL_ARRAY_BUFFER, offset, size, data);
         glBindBuffer(GL_ARRAY_BUFFER, g_bound_array_buf);
         return;
     }
-    if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0);
+    if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0, 0);
     glBufferSubData(target, offset, size, data);
 }
 
@@ -1059,8 +1083,8 @@ static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr l
         }
     }
     if (access & 0x0002u) {
-        if (is_copy_buf_target(target)) ebo_invalidate(get_copy_buf(target), 0, 0);
-        else if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0);
+        if (is_copy_buf_target(target)) ebo_invalidate(get_copy_buf(target), 0, 0, 1);
+        else if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0, 0);
     }
     if (is_copy_buf_target(target)) {
         glBindBuffer(GL_ARRAY_BUFFER, get_copy_buf(target));
@@ -1074,8 +1098,8 @@ static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr l
 static void *gl_shim_MapBuffer(GLenum target, GLbitfield access) {
     GLenum real_target = is_copy_buf_target(target) ? GL_ARRAY_BUFFER : target;
     if (access != 0x88B8 /* GL_READ_ONLY */) {
-        if (is_copy_buf_target(target)) ebo_invalidate(get_copy_buf(target), 0, 0);
-        else if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0);
+        if (is_copy_buf_target(target)) ebo_invalidate(get_copy_buf(target), 0, 0, 1);
+        else if (target == GL_ELEMENT_ARRAY_BUFFER && g_bound_ebo) ebo_invalidate(g_bound_ebo, 0, 0, 0);
     }
     if (is_copy_buf_target(target)) {
         glBindBuffer(GL_ARRAY_BUFFER, get_copy_buf(target));
@@ -1156,7 +1180,7 @@ static void gl_shim_CopyBufferSubData(GLenum rt, GLenum wt, GLintptr ro, GLintpt
     if (src) {
         memcpy(tmp, src, (size_t)sz);
         glUnmapBuffer(GL_ARRAY_BUFFER);
-        ebo_invalidate(wbuf, 0, 0);
+        ebo_invalidate(wbuf, 0, 0, 1);
         glBindBuffer(GL_ARRAY_BUFFER, wbuf);
         glBufferSubData(GL_ARRAY_BUFFER, wo, sz, tmp);
     }
@@ -2635,12 +2659,17 @@ void egl_shim_upload_video_rgba(GLuint tex_id, GLsizei w, GLsizei h, const void 
     GLuint prev_tex = g_bound_tex_2d_units[0];
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    vram_tex_set(tex_id, TEXK_VID, w, h, 1, GL_RGBA, vram_est_tex_bytes(w, h, 4, 0, 0));
+    if (tex_id < MAX_TRACKED_TEX && g_tex_kind[tex_id] == TEXK_VID &&
+        g_tex_cur_w[tex_id] == (uint16_t)w && g_tex_cur_h[tex_id] == (uint16_t)h) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        vram_tex_set(tex_id, TEXK_VID, w, h, 1, GL_RGBA, vram_est_tex_bytes(w, h, 4, 0, 0));
+    }
     glBindTexture(GL_TEXTURE_2D, prev_tex);
     glActiveTexture(GL_TEXTURE0 + prev_unit);
 }
@@ -2804,6 +2833,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
             }
 
             // Cache miss: map EBO once, compute imin, and cache static rebased GPU EBO
+            // (streaming/dynamic EBOs bypass static cache & glGenBuffers/glDeleteBuffers churn)
             g_rebase_cache_misses++;
             const uint16_t *idxp = (const uint16_t *)glMapBufferRange(
                 GL_ELEMENT_ARRAY_BUFFER, (GLintptr)off,
@@ -2812,6 +2842,36 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
                 uint16_t imin = 0xFFFFu;
                 for (GLsizei i = 0; i < count; i++) {
                     if (idxp[i] < imin) imin = idxp[i];
+                }
+                if (grec && grec->is_streaming) {
+                    if (imin < 64) {
+                        if (!grec->seen_high) grec->is_dynamic = 1;
+                        glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+                        flush_rebased_attribs();
+                        glDrawElements(mode, count, type, indices);
+                        return;
+                    }
+                    grec->seen_high = 1;
+                    grec->is_dynamic = 0;
+                    if (count > g_rebase_idx_cap) {
+                        uint16_t *nb = (uint16_t *)realloc(g_rebase_idx_buf, (size_t)count * sizeof(uint16_t));
+                        if (nb) {
+                            g_rebase_idx_buf = nb;
+                            g_rebase_idx_cap = count;
+                        }
+                    }
+                    if (g_rebase_idx_buf && count <= g_rebase_idx_cap) {
+                        for (GLsizei i = 0; i < count; i++) {
+                            g_rebase_idx_buf[i] = (uint16_t)(idxp[i] - imin);
+                        }
+                        glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+                        draw_elements_rebased_exec(mode, count, imin, 0, g_rebase_idx_buf);
+                        return;
+                    }
+                    glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
+                    flush_rebased_attribs();
+                    glDrawElements(mode, count, type, indices);
+                    return;
                 }
                 if (imin >= 64 && grec) {
                     grec->seen_high = 1;

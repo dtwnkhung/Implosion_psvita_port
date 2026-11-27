@@ -443,6 +443,13 @@ typedef struct {
 } ObbBrokenSetInfo;
 
 typedef struct {
+    uint32_t lh_off;
+    uint8_t  hdr[30];
+    uint8_t  valid;
+    uint8_t  is_sparse;
+} ObbLhCacheEntry;
+
+typedef struct {
     SceKernelLwMutexWork mtx;
     int          mtx_init;
     SceUID       fd;
@@ -455,6 +462,13 @@ typedef struct {
     int          num_slots;
     uint32_t     lru_tick;
     ObbCacheSlot slots[OBB_CACHE_MAX_SLOTS];
+    // M9: persistent Central Directory + sorted Local Header cache (~1 MB total) to eliminate
+    // 2x 7,972-entry boot scan seek thrashing across 3 GB on Vita SD
+    uint8_t         *cd_buf;
+    int64_t          cd_off;
+    uint32_t         cd_size;
+    ObbLhCacheEntry *lh_entries;
+    int              lh_cnt;
     // M8 P6: fast-fail table for orphaned shards of incomplete .split* sets in damaged mirror OBBs
     int              broken_set_cnt;
     ObbBrokenSetInfo broken_sets[OBB_MAX_BROKEN_SETS];
@@ -619,13 +633,26 @@ typedef struct {
     int         broken_set_idx;
 } SplitSetTmp;
 
-// M8 P6: One-time ZIP Central Directory scan on first OBB open to identify incomplete .split* sets
-// (e.g. sharedassets9.assets missing split9 in damaged mirror OBBs). Fast-failing reads into their
-// orphaned shards at the I/O layer prevents 33x/frame SD card retry storms (0.4 FPS in hw_run_4b)
-// without fabricating any game data, and automatically arms 0 shards on a clean complete OBB.
+static int cmp_lh_entry(const void *a, const void *b) {
+    const ObbLhCacheEntry *ea = (const ObbLhCacheEntry *)a;
+    const ObbLhCacheEntry *eb = (const ObbLhCacheEntry *)b;
+    if (ea->lh_off < eb->lh_off) return -1;
+    if (ea->lh_off > eb->lh_off) return 1;
+    return 0;
+}
+
+// M8 P6 + M9: One-time ZIP Central Directory scan on first OBB open to:
+// 1. Identify incomplete .split* sets and fast-fail orphaned shards (prevents 0.4 FPS SD retry storm).
+// 2. Retain the CD (~718 KB) and build a sorted Local Header cache (~287 KB) so Unity's 2x 7,972-entry
+//    boot scan across 3 GB hits RAM on Pass 2 and avoids 64 KB read amplification on sparse entries.
 static void obb_scan_incomplete_splits_locked(SceUID sfd, int64_t fsz) {
     g_obb_shared.broken_set_cnt = 0;
     g_obb_shared.broken_shard_cnt = 0;
+    g_obb_shared.cd_buf = NULL;
+    g_obb_shared.cd_off = 0;
+    g_obb_shared.cd_size = 0;
+    g_obb_shared.lh_entries = NULL;
+    g_obb_shared.lh_cnt = 0;
     if (sfd < 0 || fsz < 22LL) return;
 
     size_t tail_sz = (fsz > 4096LL) ? 4096u : (size_t)fsz;
@@ -774,6 +801,53 @@ static void obb_scan_incomplete_splits_locked(SceUID sfd, int64_t fsz) {
          (unsigned)parsed, (unsigned)total_ent, n_sets, g_obb_shared.broken_set_cnt,
          g_obb_shared.broken_shard_cnt, g_obb_shared.broken_shard_cnt > 0 ? "ARMED" : "idle/clean OBB");
     free(sets);
+
+    // M9: Keep CD + sorted Local Header index in RAM (~1 MB) if within strict bounds
+    int keep_cd = (cd_size <= 2u * 1024u * 1024u && parsed > 0u && parsed <= 16384u);
+    if (keep_cd) {
+        ObbLhCacheEntry *lh = (ObbLhCacheEntry *)calloc((size_t)parsed, sizeof(ObbLhCacheEntry));
+        if (lh) {
+            size_t lh_pos = 0;
+            uint32_t lh_i = 0;
+            uint32_t prev_off = 0;
+            int is_sorted = 1;
+            while (lh_pos + 46u <= cd_size && lh_i < parsed) {
+                if (rd_le32(cd + lh_pos) != 0x02014B50u) break;
+                uint16_t nlen = rd_le16(cd + lh_pos + 28);
+                uint16_t elen = rd_le16(cd + lh_pos + 30);
+                uint16_t clen = rd_le16(cd + lh_pos + 32);
+                if (lh_pos + 46u + nlen + elen + clen > cd_size) break;
+                uint32_t loff = rd_le32(cd + lh_pos + 42);
+                if (lh_i > 0 && loff < prev_off) is_sorted = 0;
+                prev_off = loff;
+                lh[lh_i].lh_off = loff;
+                lh_i++;
+                lh_pos += 46u + nlen + elen + clen;
+            }
+            if (lh_i > 0) {
+                if (!is_sorted) qsort(lh, lh_i, sizeof(ObbLhCacheEntry), cmp_lh_entry);
+                int sparse_cnt = 0;
+                for (uint32_t i = 0; i < lh_i; i++) {
+                    int far_prev = (i == 0) || ((lh[i].lh_off - lh[i - 1].lh_off) >= OBB_BLK_SIZE);
+                    int far_next = (i + 1 == lh_i) || ((lh[i + 1].lh_off - lh[i].lh_off) >= OBB_BLK_SIZE);
+                    if (far_prev && far_next) {
+                        lh[i].is_sparse = 1;
+                        sparse_cnt++;
+                    }
+                }
+                g_obb_shared.lh_entries = lh;
+                g_obb_shared.lh_cnt = (int)lh_i;
+                g_obb_shared.cd_buf = cd;
+                g_obb_shared.cd_off = (int64_t)cd_off;
+                g_obb_shared.cd_size = cd_size;
+                LOGI("[OBB-IO] Boot metadata cache armed: CD=%uKB + LH=%d entries (%uKB, %d sparse)",
+                     (unsigned)(cd_size / 1024u), g_obb_shared.lh_cnt,
+                     (unsigned)((lh_i * sizeof(ObbLhCacheEntry)) / 1024u), sparse_cnt);
+                return;
+            }
+            free(lh);
+        }
+    }
     free(cd);
 }
 
@@ -906,8 +980,69 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
     int64_t avail = g_obb_shared.size - pos;
     if ((int64_t)rem > avail) rem = (size_t)avail;
 
+    // M9 Fast-path 1: Serve ZIP Central Directory reads directly from cached CD in RAM (0 SD I/O)
+    if (g_obb_shared.cd_buf && pos >= g_obb_shared.cd_off &&
+        (pos + (int64_t)rem) <= (g_obb_shared.cd_off + (int64_t)g_obb_shared.cd_size)) {
+        memcpy(dst, g_obb_shared.cd_buf + (pos - g_obb_shared.cd_off), rem);
+        __atomic_add_fetch(&g_obb_cache_hits, 1ULL, __ATOMIC_RELAXED);
+        sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+        return (ssize_t)rem;
+    }
+
     size_t total = 0;
     uint64_t io_us_acc = 0;
+    ObbLhCacheEntry *dense_lh = NULL;
+
+    // M9 Fast-path 2: Serve 30-byte ZIP Local Header reads from cached LH table (Pass 2 = 100% RAM hit,
+    // sparse Pass 1 = 30 B read instead of 64 KB block amplification, dense Pass 1 populates from 64 KB block)
+    if (g_obb_shared.lh_entries && g_obb_shared.lh_cnt > 0 && rem <= 30u && pos <= 0xFFFFFFFFLL) {
+        uint32_t upos = (uint32_t)pos;
+        int lo = 0, hi = g_obb_shared.lh_cnt - 1, cand = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >> 1;
+            if (g_obb_shared.lh_entries[mid].lh_off <= upos) {
+                cand = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if (cand >= 0) {
+            ObbLhCacheEntry *e = &g_obb_shared.lh_entries[cand];
+            if ((uint64_t)upos + (uint64_t)rem <= (uint64_t)e->lh_off + 30ULL) {
+                if (e->valid) {
+                    memcpy(dst, e->hdr + (upos - e->lh_off), rem);
+                    __atomic_add_fetch(&g_obb_cache_hits, 1ULL, __ATOMIC_RELAXED);
+                    sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                    return (ssize_t)rem;
+                }
+                if (e->is_sparse) {
+                    if (g_obb_shared.phys_pos != (int64_t)e->lh_off) {
+                        SceOff sr = sceIoLseek(g_obb_shared.fd, (SceOff)e->lh_off, SCE_SEEK_SET);
+                        __atomic_add_fetch(&g_obb_seeks, 1ULL, __ATOMIC_RELAXED);
+                        if (sr >= 0) g_obb_shared.phys_pos = (int64_t)e->lh_off;
+                    }
+                    if (g_obb_shared.phys_pos == (int64_t)e->lh_off) {
+                        uint64_t t0 = sceKernelGetProcessTimeWide();
+                        int r = sceIoRead(g_obb_shared.fd, e->hdr, 30);
+                        uint64_t t1 = sceKernelGetProcessTimeWide();
+                        if (r > 0) g_obb_shared.phys_pos += (int64_t)r;
+                        if (t1 > t0) io_us_acc += (t1 - t0);
+                        __atomic_add_fetch(&g_obb_cache_misses, 1ULL, __ATOMIC_RELAXED);
+                        if (r == 30) {
+                            e->valid = 1;
+                            memcpy(dst, e->hdr + (upos - e->lh_off), rem);
+                            sceKernelUnlockLwMutex(&g_obb_shared.mtx, 1);
+                            if (io_us_acc > 0) __atomic_add_fetch(&g_obb_read_us, io_us_acc, __ATOMIC_RELAXED);
+                            return (ssize_t)rem;
+                        }
+                    }
+                } else {
+                    dense_lh = e;
+                }
+            }
+        }
+    }
 
     // Large sequential reads (>= 256 KB) bypass block cache when the starting block is not cached,
     // avoiding double-copy and keeping hot ZIP/asset header blocks resident in the LRU cache.
@@ -1029,6 +1164,12 @@ static ssize_t obb_shared_read_at(int64_t pos, uint8_t *dst, size_t count) {
         }
 
         if (blk_in >= hit->len) break;
+        if (dense_lh && !dense_lh->valid &&
+            (int64_t)dense_lh->lh_off >= blk_off &&
+            (int64_t)dense_lh->lh_off + 30LL <= blk_off + (int64_t)hit->len) {
+            memcpy(dense_lh->hdr, hit->data + ((int64_t)dense_lh->lh_off - blk_off), 30);
+            dense_lh->valid = 1;
+        }
         if (take > hit->len - blk_in) take = hit->len - blk_in;
         memcpy(dst + total, hit->data + blk_in, take);
         pos += (int64_t)take;

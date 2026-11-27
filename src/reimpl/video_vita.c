@@ -15,6 +15,9 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/sysmodule.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 #define MAX_VIDEO_PLAYERS   4
 #define MAX_TEX_ALLOCS      32
@@ -367,6 +370,7 @@ typedef struct {
     int               frame_dirty;
     int               first_frame_signaled;
     uint64_t          first_frame_us;
+    uint64_t          last_frame_ts;
     uint32_t          frames_decoded;
     uint32_t          duration_ms;
     uint32_t          pos_ms;
@@ -436,13 +440,61 @@ static void convert_nv12_to_rgba(const uint8_t *nv12, int src_w, int src_h,
     const uint8_t *uv_plane = nv12 + (size_t)y_stride * (size_t)src_h;
 
     if (src_w == dst_w && src_h == dst_h && (dst_w & 1) == 0) {
-        // Fast 1:1 path (2 pixels per iteration, zero divisions in inner loop)
+        // Fast 1:1 path (NEON 16 pixels/iter when width % 16 == 0 reduces uncached CDRAM reads 16x)
         for (int dy = 0; dy < dst_h; dy++) {
             int sy = dst_h - 1 - dy; // Flip Y for Unity GL Texture2D (row 0 = bottom)
             const uint8_t *y_row  = y_plane + (size_t)sy * (size_t)y_stride;
             const uint8_t *uv_row = uv_plane + (size_t)(sy >> 1) * (size_t)y_stride;
             uint8_t *out = dst + (size_t)dy * (size_t)dst_w * 4u;
-            for (int x = 0; x < dst_w; x += 2) {
+            int x = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            if ((dst_w & 15) == 0) {
+                uint8x8_t y16  = vdup_n_u8(16);
+                uint8x8_t a255 = vdup_n_u8(255);
+                int16x8_t c128 = vdupq_n_s16(128);
+                for (; x + 16 <= dst_w; x += 16) {
+                    uint8x16_t y16_px = vld1q_u8(y_row + x);
+                    uint8x8x2_t uv = vld2_u8(uv_row + x);
+                    uint8x8x2_t uu = vzip_u8(uv.val[0], uv.val[0]);
+                    uint8x8x2_t vv = vzip_u8(uv.val[1], uv.val[1]);
+
+                    // Low 8 pixels
+                    {
+                        int16x8_t ys = vreinterpretq_s16_u16(vmovl_u8(vqsub_u8(vget_low_u8(y16_px), y16)));
+                        int16x8_t us = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), c128);
+                        int16x8_t vs = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[0])), c128);
+                        int16x8_t c  = vmulq_n_s16(ys, 75);
+                        int16x8_t r16 = vqaddq_s16(c, vmulq_n_s16(vs, 102));
+                        int16x8_t g16 = vqaddq_s16(c, vaddq_s16(vmulq_n_s16(us, -25), vmulq_n_s16(vs, -52)));
+                        int16x8_t b16 = vqaddq_s16(c, vmulq_n_s16(us, 129));
+                        uint8x8x4_t rgba;
+                        rgba.val[0] = vqmovun_s16(vrshrq_n_s16(r16, 6));
+                        rgba.val[1] = vqmovun_s16(vrshrq_n_s16(g16, 6));
+                        rgba.val[2] = vqmovun_s16(vrshrq_n_s16(b16, 6));
+                        rgba.val[3] = a255;
+                        vst4_u8(out, rgba);
+                    }
+                    // High 8 pixels
+                    {
+                        int16x8_t ys = vreinterpretq_s16_u16(vmovl_u8(vqsub_u8(vget_high_u8(y16_px), y16)));
+                        int16x8_t us = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[1])), c128);
+                        int16x8_t vs = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[1])), c128);
+                        int16x8_t c  = vmulq_n_s16(ys, 75);
+                        int16x8_t r16 = vqaddq_s16(c, vmulq_n_s16(vs, 102));
+                        int16x8_t g16 = vqaddq_s16(c, vaddq_s16(vmulq_n_s16(us, -25), vmulq_n_s16(vs, -52)));
+                        int16x8_t b16 = vqaddq_s16(c, vmulq_n_s16(us, 129));
+                        uint8x8x4_t rgba;
+                        rgba.val[0] = vqmovun_s16(vrshrq_n_s16(r16, 6));
+                        rgba.val[1] = vqmovun_s16(vrshrq_n_s16(g16, 6));
+                        rgba.val[2] = vqmovun_s16(vrshrq_n_s16(b16, 6));
+                        rgba.val[3] = a255;
+                        vst4_u8(out + 32, rgba);
+                    }
+                    out += 64;
+                }
+            }
+#endif
+            for (; x < dst_w; x += 2) {
                 int u = (int)uv_row[x + 0] - 128;
                 int v = (int)uv_row[x + 1] - 128;
                 int rv  = 409 * v + 128;
@@ -789,6 +841,7 @@ static void do_load_player(VitaVideoPlayer *vp) {
     vp->out_w = DEFAULT_OUT_W;
     vp->out_h = DEFAULT_OUT_H;
     vp->frames_decoded = 0;
+    vp->last_frame_ts = UINT64_MAX;
     vp->duration_ms = vp->is_title_bg ? 52000 : 10000;
     vp->pos_ms = 0;
     vp->load_time_us = sceKernelGetProcessTimeWide();
@@ -855,22 +908,28 @@ static void do_update_texture(VitaVideoPlayer *vp) {
         memset(&vinfo, 0, sizeof(vinfo));
         if (sceAvPlayerGetVideoData(vp->avp, &vinfo) && vinfo.pData &&
             vinfo.details.video.width > 0 && vinfo.details.video.height > 0) {
-            int sw = (int)vinfo.details.video.width;
-            int sh = (int)vinfo.details.video.height;
-            if (vp->frames_decoded == 0) {
-                LOGI("[VIDEO] First decoded SceAvPlayer frame! id=%d src=%dx%d -> out=%dx%d ts=%llu",
-                     vp->id, sw, sh, vp->out_w, vp->out_h, (unsigned long long)vinfo.timeStamp);
-            }
-            if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0) {
-                convert_nv12_to_rgba(vinfo.pData, sw, sh, vp->rgba_buf, vp->out_w, vp->out_h);
-                vp->frame_dirty = 1;
-                vp->frames_decoded++;
-                vp->pos_ms = (uint32_t)vinfo.timeStamp;
+            if (vp->frames_decoded > 0 && vinfo.timeStamp != 0 && vinfo.timeStamp == vp->last_frame_ts) {
+                // Same decoded frame already converted & uploaded (e.g. 24-30fps video on 60Hz render)
+            } else {
+                int sw = (int)vinfo.details.video.width;
+                int sh = (int)vinfo.details.video.height;
+                if (vp->frames_decoded == 0) {
+                    LOGI("[VIDEO] First decoded SceAvPlayer frame! id=%d src=%dx%d -> out=%dx%d ts=%llu",
+                         vp->id, sw, sh, vp->out_w, vp->out_h, (unsigned long long)vinfo.timeStamp);
+                }
+                if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0) {
+                    convert_nv12_to_rgba(vinfo.pData, sw, sh, vp->rgba_buf, vp->out_w, vp->out_h);
+                    vp->last_frame_ts = vinfo.timeStamp;
+                    vp->frame_dirty = 1;
+                    vp->frames_decoded++;
+                    vp->pos_ms = (uint32_t)vinfo.timeStamp;
+                }
             }
         } else {
             uint64_t now = sceKernelGetProcessTimeWide();
             if (vp->frames_decoded > 0 && !sceAvPlayerIsActive(vp->avp)) {
                 if (vp->looping) {
+                    vp->last_frame_ts = UINT64_MAX;
                     sceAvPlayerJumpToTime(vp->avp, 0);
                     sceAvPlayerStart(vp->avp);
                 } else {
@@ -1056,6 +1115,7 @@ void video_vita_set_unity_texture(jobject obj, jint tex_id) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
     vp->gl_tex_id = (uint32_t)tex_id;
+    vp->last_frame_ts = UINT64_MAX;
     vp->frame_dirty = 1;
     LOGI("[VIDEO] SetUnityTexture(id=%d, glTex=%u)", vp->id, vp->gl_tex_id);
 }
@@ -1105,6 +1165,7 @@ void video_vita_set_seek_pos(jobject obj, jint ms) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
     vp->pos_ms = (ms > 0) ? (uint32_t)ms : 0u;
+    vp->last_frame_ts = UINT64_MAX;
     if (avp_valid(vp->avp)) {
         sceAvPlayerJumpToTime(vp->avp, (uint64_t)vp->pos_ms);
     }
@@ -1120,6 +1181,7 @@ void video_vita_play(jobject obj, jint ms) {
     }
     vp->play_start_us = sceKernelGetProcessTimeWide();
     vp->status = VIDEO_STATE_PLAYING;
+    vp->last_frame_ts = UINT64_MAX;
     vp->frame_dirty = 1;
     vp->first_frame_signaled = 0;
     vp->first_frame_us = 0;
