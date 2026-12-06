@@ -55,7 +55,12 @@ void bionic_cxa_finalize(void *dso_handle);
 void *bionic_gnu_Unwind_Find_exidx(void *pc, int *pcount);
 
 extern uintptr_t bionic_stack_chk_guard;
-extern char *bionic_environ[4];
+extern char **bionic_environ;
+
+char *bionic_getenv(const char *name);
+int bionic_setenv(const char *name, const char *value, int overwrite);
+int bionic_unsetenv(const char *name);
+int bionic_putenv(char *string);
 
 #ifdef __cplusplus
 }

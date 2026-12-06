@@ -132,14 +132,6 @@ static int stub_gethostname(char *name, size_t len) {
     if (name && len > 0) snprintf(name, len, "psvita");
     return 0;
 }
-static int stub_setenv(const char *n, const char *v, int o) { (void)n; (void)v; (void)o; return 0; }
-static int stub_unsetenv(const char *n) { (void)n; return 0; }
-static char *stub_getenv(const char *name) {
-    if (!name) return NULL;
-    if (strcmp(name, "HOME") == 0) return DATA_PATH;
-    if (strcmp(name, "TMPDIR") == 0 || strcmp(name, "TMP") == 0) return DATA_PATH "cache";
-    return NULL;
-}
 static int stub_isatty(int fd) { (void)fd; return 0; }
 static int stub_chmod(const char *p, mode_t m) { (void)p; (void)m; return 0; }
 static int stub_utime(const char *p, const void *t) { (void)p; (void)t; return 0; }
@@ -862,9 +854,10 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "longjmp", (uintptr_t)&longjmp },
     { "sigsetjmp", (uintptr_t)&bionic_sigsetjmp },
     { "siglongjmp", (uintptr_t)&bionic_siglongjmp },
-    { "getenv", (uintptr_t)&stub_getenv },
-    { "setenv", (uintptr_t)&stub_setenv },
-    { "unsetenv", (uintptr_t)&stub_unsetenv },
+    { "getenv", (uintptr_t)&bionic_getenv },
+    { "setenv", (uintptr_t)&bionic_setenv },
+    { "unsetenv", (uintptr_t)&bionic_unsetenv },
+    { "putenv", (uintptr_t)&bionic_putenv },
     { "setlocale", (uintptr_t)&setlocale },
     { "isatty", (uintptr_t)&stub_isatty },
     { "chmod", (uintptr_t)&stub_chmod },

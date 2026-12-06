@@ -30,6 +30,7 @@ typedef enum {
     EV_DUMPSTATS,
     EV_FILLRAGE,
     EV_SAVEPROFILE,
+    EV_TESTBF,
 } EventKind;
 
 typedef enum {
@@ -67,6 +68,7 @@ static volatile int32_t g_pending_unload = 0;
 static volatile int32_t g_pending_dumpstats = 0;
 static volatile int32_t g_pending_fillrage = 0;
 static volatile int32_t g_pending_saveprofile = 0;
+static volatile int32_t g_pending_testbf = 0;
 static char g_pending_scene_name[64];
 static char g_pending_scene_wm[32];
 static char g_pending_dump_tag[64];
@@ -251,6 +253,13 @@ void test_harness_init(void) {
         } else if (strcasecmp(cmd, "saveprofile") == 0) {
             if (sscanf(p, "%*s %31s", t1) == 1) {
                 ev.kind = EV_SAVEPROFILE;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "testbf") == 0) {
+            if (sscanf(p, "%*s %31s", t1) == 1) {
+                ev.kind = EV_TESTBF;
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
                 g_events[g_event_cnt++] = ev;
@@ -463,6 +472,9 @@ void test_harness_before_swap(uint32_t swap_idx) {
         } else if (ev->kind == EV_SAVEPROFILE && swap_idx >= f0) {
             ev->done = 1;
             __atomic_store_n(&g_pending_saveprofile, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_TESTBF && swap_idx >= f0) {
+            ev->done = 1;
+            __atomic_store_n(&g_pending_testbf, 1, __ATOMIC_RELEASE);
         } else if (ev->kind == EV_QUIT && swap_idx >= f0) {
             ev->done = 1;
             should_quit = 1;
@@ -494,8 +506,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     int32_t do_dump   = __atomic_exchange_n(&g_pending_dumpstats, 0, __ATOMIC_ACQ_REL);
     int32_t do_rage   = __atomic_exchange_n(&g_pending_fillrage, 0, __ATOMIC_ACQ_REL);
     int32_t do_save   = __atomic_exchange_n(&g_pending_saveprofile, 0, __ATOMIC_ACQ_REL);
+    int32_t do_testbf = __atomic_exchange_n(&g_pending_testbf, 0, __ATOMIC_ACQ_REL);
     int32_t sidx = __atomic_exchange_n(&g_pending_scene_idx, -1, __ATOMIC_ACQ_REL);
-    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save) || !il2cpp_mod_ptr) return;
+    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save && !do_testbf) || !il2cpp_mod_ptr) return;
 
     const so_module *il2cpp = (const so_module *)il2cpp_mod_ptr;
     typedef void *(*fn_domain_get_t)(void);
@@ -526,6 +539,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_cls_pca = NULL;
     static void *s_cls_wma = NULL;
     static void *s_cls_sc  = NULL;
+    static void *s_cls_env = NULL;
+    static void *s_cls_bf  = NULL;
+    static void *s_cls_ms  = NULL;
     static void *s_gdm_get_mission_lvl = NULL;
     static void *s_gdm_get_mission = NULL;
     static void *s_gcfg_set_mission = NULL;
@@ -535,6 +551,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static fn_invoke_t s_invoke = NULL;
     static fn_unbox_t  s_unbox  = NULL;
     static fn_cls_mfromname_t s_mfromname = NULL;
+    static void *(*s_obj_new)(void *) = NULL;
     static fn_domain_get_t s_domain_get = NULL;
     static fn_thread_attach_t s_thread_attach = NULL;
     static fn_cls_get_type_t s_cls_get_type = NULL;
@@ -550,6 +567,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
         s_string_new    = (fn_string_new_t)so_symbol((so_module *)il2cpp, "il2cpp_string_new");
         s_unbox         = (fn_unbox_t)so_symbol((so_module *)il2cpp, "il2cpp_object_unbox");
         s_mfromname     = (fn_cls_mfromname_t)so_symbol((so_module *)il2cpp, "il2cpp_class_get_method_from_name");
+        s_obj_new       = (void *(*)(void *))so_symbol((so_module *)il2cpp, "il2cpp_object_new");
         fn_get_asms_t      fn_asms  = (fn_get_asms_t)so_symbol((so_module *)il2cpp, "il2cpp_domain_get_assemblies");
         fn_asm_img_t       fn_img   = (fn_asm_img_t)so_symbol((so_module *)il2cpp, "il2cpp_assembly_get_image");
         fn_cls_from_name_t fn_cls   = (fn_cls_from_name_t)so_symbol((so_module *)il2cpp, "il2cpp_class_from_name");
@@ -670,6 +688,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             if (!s_cls_pca) s_cls_pca = fn_cls(img, "", "PCAbility");
             if (!s_cls_wma) s_cls_wma = fn_cls(img, "", "WarmechAbility");
             if (!s_cls_sc)  s_cls_sc  = fn_cls(img, "Rayark.Implosion", "SkillController");
+            if (!s_cls_env) s_cls_env = fn_cls(img, "System", "Environment");
+            if (!s_cls_bf)  s_cls_bf  = fn_cls(img, "System.Runtime.Serialization.Formatters.Binary", "BinaryFormatter");
+            if (!s_cls_ms)  s_cls_ms  = fn_cls(img, "System.IO", "MemoryStream");
         }
         LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p GCfg=%p UDM=%p PCA=%p WMA=%p SC=%p",
              s_load_scene_method, s_unload_unused_method, s_find_obj_method,
@@ -678,6 +699,47 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
 
     if (!s_invoke) return;
     if (s_thread_attach && s_domain_get) s_thread_attach(s_domain_get());
+
+    if (do_testbf && s_cls_env && s_cls_bf && s_cls_ms && s_mfromname && s_obj_new && s_string_new && s_unbox) {
+        void *exc = NULL;
+        void *m_getenv = s_mfromname(s_cls_env, "GetEnvironmentVariable", 1);
+        void *k_mrs = s_string_new("MONO_REFLECTION_SERIALIZER");
+        void *a_env[1] = { k_mrs };
+        void *v_mrs = m_getenv ? s_invoke(m_getenv, NULL, a_env, &exc) : NULL;
+        char buf[64]; th_il2cpp_str_ascii(v_mrs, buf, sizeof(buf));
+        LOGI("[PROBE:BF] Environment.GetEnvironmentVariable(MONO_REFLECTION_SERIALIZER)='%s' exc=%p", buf, exc);
+
+        // Also exercise BinaryFormatter.Serialize(MemoryStream, UserProfile) -> reproduces exact checkpoint path!
+        void *bf = s_obj_new(s_cls_bf);
+        void *ms = s_obj_new(s_cls_ms);
+        void *bf_ctor = s_mfromname(s_cls_bf, ".ctor", 0);
+        void *ms_ctor = s_mfromname(s_cls_ms, ".ctor", 0);
+        void *bf_ser  = s_mfromname(s_cls_bf, "Serialize", 2);
+        void *ms_len  = s_mfromname(s_cls_ms, "get_Length", 0);
+        void *exc_bf = NULL, *exc_ms = NULL, *exc_ser = NULL;
+        if (bf && bf_ctor) s_invoke(bf_ctor, bf, NULL, &exc_bf);
+        if (ms && ms_ctor) s_invoke(ms_ctor, ms, NULL, &exc_ms);
+        // Serialize a real UserProfile (or test object) using BinaryFormatter!
+        void *target_obj = k_mrs;
+        if (s_find_obj_method && s_cls_udm && s_cls_get_type && s_type_get_obj) {
+            void *exc2 = NULL;
+            void *udm_t = s_type_get_obj(s_cls_get_type(s_cls_udm));
+            void *au[1] = { udm_t };
+            void *udm = s_invoke(s_find_obj_method, NULL, au, &exc2);
+            void *m_gp = s_mfromname(s_cls_udm, "get_UserProfile", 0);
+            void *prof = (udm && m_gp) ? s_invoke(m_gp, udm, NULL, &exc2) : NULL;
+            if (prof) target_obj = prof;
+        }
+        if (bf && ms && bf_ser && target_obj) {
+            void *as[2] = { ms, target_obj };
+            s_invoke(bf_ser, bf, as, &exc_ser);
+            void *rlen = ms_len ? s_invoke(ms_len, ms, NULL, &exc) : NULL;
+            int64_t blen = rlen ? *(int64_t *)s_unbox(rlen) : -1;
+            LOGI("[PROBE:BF] BinaryFormatter.Serialize(MemoryStream, obj=%p) bytes=%lld exc=%p (ctor=%p/%p)",
+                 target_obj, (long long)blen, exc_ser, exc_bf, exc_ms);
+        }
+        impl_log_flush();
+    }
 
     if (do_save && s_find_obj_method && s_cls_udm && s_cls_get_type && s_type_get_obj && s_mfromname) {
         void *exc = NULL;

@@ -18,7 +18,139 @@
 #define UNIX_EPOCH_US 62135587294000000ULL
 
 uintptr_t bionic_stack_chk_guard = 0xDEADBEEFu;
-char *bionic_environ[4] = { "HOME=" DATA_PATH, "TMPDIR=" DATA_PATH "cache", NULL, NULL };
+
+// Real POSIX/Bionic environment table so IL2CPP startup env vars (especially
+// MONO_REFLECTION_SERIALIZER=yes and MONO_XMLSERIALIZER_THS=no, required for
+// BinaryFormatter on IL2CPP AOT without System.Reflection.Emit) persist cleanly
+// across getenv(), setenv(), unsetenv(), putenv(), and extern char **environ.
+#define BIONIC_ENV_MAX 64
+#define BIONIC_ENV_BUF 256
+static char  g_env_storage[BIONIC_ENV_MAX][BIONIC_ENV_BUF];
+static char *g_env_ptrs[BIONIC_ENV_MAX + 1];
+static int   g_env_count = 0;
+static int   g_env_inited = 0;
+static SceKernelLwMutexWork g_env_mtx;
+char **bionic_environ = g_env_ptrs;
+
+static void env_ensure_init_locked(void) {
+    if (g_env_inited) return;
+    g_env_inited = 1;
+    static const char *const k_defaults[] = {
+        "HOME=" DATA_PATH,
+        "TMPDIR=" DATA_PATH "cache",
+        "TMP=" DATA_PATH "cache",
+        "MONO_REFLECTION_SERIALIZER=yes",
+        "MONO_XMLSERIALIZER_THS=no",
+    };
+    g_env_count = 0;
+    for (size_t i = 0; i < sizeof(k_defaults) / sizeof(k_defaults[0]); i++) {
+        snprintf(g_env_storage[g_env_count], BIONIC_ENV_BUF, "%s", k_defaults[i]);
+        g_env_ptrs[g_env_count] = g_env_storage[g_env_count];
+        g_env_count++;
+    }
+    g_env_ptrs[g_env_count] = NULL;
+}
+
+static void env_lock(void) {
+    static volatile int mtx_state = 0;
+    if (__atomic_load_n(&mtx_state, __ATOMIC_ACQUIRE) != 2) {
+        int expected = 0;
+        if (__atomic_compare_exchange_n(&mtx_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            sceKernelCreateLwMutex(&g_env_mtx, "bionic_env", SCE_KERNEL_MUTEX_ATTR_RECURSIVE, 0, NULL);
+            __atomic_store_n(&mtx_state, 2, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(&mtx_state, __ATOMIC_ACQUIRE) != 2) {
+                sceKernelDelayThread(100);
+            }
+        }
+    }
+    sceKernelLockLwMutex(&g_env_mtx, 1, NULL);
+    env_ensure_init_locked();
+}
+
+static void env_unlock(void) {
+    sceKernelUnlockLwMutex(&g_env_mtx, 1);
+}
+
+static int env_find_locked(const char *name, size_t nlen) {
+    for (int i = 0; i < g_env_count; i++) {
+        if (strncmp(g_env_storage[i], name, nlen) == 0 && g_env_storage[i][nlen] == '=') {
+            return i;
+        }
+    }
+    return -1;
+}
+
+char *bionic_getenv(const char *name) {
+    if (!name || !name[0] || strchr(name, '=') != NULL) return NULL;
+    size_t nlen = strlen(name);
+    env_lock();
+    int idx = env_find_locked(name, nlen);
+    char *val = (idx >= 0) ? (g_env_storage[idx] + nlen + 1) : NULL;
+    env_unlock();
+    return val;
+}
+
+int bionic_setenv(const char *name, const char *value, int overwrite) {
+    if (!name || !name[0] || strchr(name, '=') != NULL || !value) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t nlen = strlen(name);
+    env_lock();
+    int idx = env_find_locked(name, nlen);
+    if (idx >= 0) {
+        if (overwrite) {
+            snprintf(g_env_storage[idx], BIONIC_ENV_BUF, "%s=%s", name, value);
+        }
+        env_unlock();
+        return 0;
+    }
+    if (g_env_count >= BIONIC_ENV_MAX) {
+        env_unlock();
+        errno = ENOMEM;
+        return -1;
+    }
+    snprintf(g_env_storage[g_env_count], BIONIC_ENV_BUF, "%s=%s", name, value);
+    g_env_ptrs[g_env_count] = g_env_storage[g_env_count];
+    g_env_count++;
+    g_env_ptrs[g_env_count] = NULL;
+    env_unlock();
+    LOGI("[ENV] setenv(%s=%s)", name, value);
+    return 0;
+}
+
+int bionic_unsetenv(const char *name) {
+    if (!name || !name[0] || strchr(name, '=') != NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t nlen = strlen(name);
+    env_lock();
+    int idx = env_find_locked(name, nlen);
+    if (idx >= 0) {
+        for (int i = idx; i < g_env_count - 1; i++) {
+            memcpy(g_env_storage[i], g_env_storage[i + 1], BIONIC_ENV_BUF);
+            g_env_ptrs[i] = g_env_storage[i];
+        }
+        g_env_count--;
+        g_env_ptrs[g_env_count] = NULL;
+    }
+    env_unlock();
+    return 0;
+}
+
+int bionic_putenv(char *string) {
+    if (!string) return -1;
+    const char *eq = strchr(string, '=');
+    if (!eq || eq == string) return bionic_unsetenv(string);
+    char key[128];
+    size_t klen = (size_t)(eq - string);
+    if (klen >= sizeof(key)) klen = sizeof(key) - 1;
+    memcpy(key, string, klen);
+    key[klen] = '\0';
+    return bionic_setenv(key, eq + 1, 1);
+}
 
 static const char *g_dlerror_msg = NULL;
 
