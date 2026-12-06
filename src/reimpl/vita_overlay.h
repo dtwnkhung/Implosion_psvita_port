@@ -71,6 +71,7 @@ typedef struct {
     int unlock_all_skills_stats;
     int no_skill_cooldown;
     int no_skill_energy_cost;
+    int one_hit_kill;
     int show_fps;
     int fps_cap;
     int saved_flash;

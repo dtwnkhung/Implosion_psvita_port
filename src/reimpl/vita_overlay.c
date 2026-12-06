@@ -546,51 +546,54 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
     // Dimmed full-screen backdrop
     ovl_rect(0.0f, 0.0f, 960.0f, 544.0f, 4, 8, 16, 175);
 
-    // Centered sci-fi modal frame (7 options)
-    float px = 120.0f, py = 36.0f, pw = 720.0f, ph = 472.0f;
+    // Centered sci-fi modal frame (8 options)
+    float px = 120.0f, py = 26.0f, pw = 720.0f, ph = 492.0f;
     ovl_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 56, 188, 255, 235);
     ovl_rect_grad_v(px, py, pw, ph, 10, 20, 38, 246, 6, 12, 24, 248);
 
     // Header bar
-    ovl_rect_grad_v(px, py, pw, 48.0f, 18, 42, 74, 255, 12, 26, 48, 255);
-    ovl_rect(px, py + 48.0f, pw, 2.0f, 64, 196, 255, 220);
+    ovl_rect_grad_v(px, py, pw, 44.0f, 18, 42, 74, 255, 12, 26, 48, 255);
+    ovl_rect(px, py + 44.0f, pw, 2.0f, 64, 196, 255, 220);
 
     const char *title = "IMPLOSION: NEVER LOSE HOPE";
-    float tw = ovl_text_width(title, 2.2f);
-    ovl_text(px + (pw - tw) * 0.5f, py + 15.0f, 2.2f, title, 232, 246, 255, 255);
+    float tw = ovl_text_width(title, 2.15f);
+    ovl_text(px + (pw - tw) * 0.5f, py + 13.5f, 2.15f, title, 232, 246, 255, 255);
 
-    static const char *k_labels[7] = {
+    static const char *k_labels[8] = {
         "UNLOCK FULL VERSION (NO TRIAL)",
         "UNLOCK ALL STAGES & WARMECHS",
         "UNLOCK ALL SKILLS & MAX STATS",
         "NO SKILL COOLDOWN",
         "NO SKILL ENERGY COST",
+        "ONE HIT KILL",
         "SHOW FPS / RAM HUD",
         "FPS CAP"
     };
-    const char *vals[7] = {
+    const char *vals[8] = {
         m->unlock_full_version     ? "ON"     : "OFF",
         m->unlock_all_progress     ? "ON"     : "OFF",
         m->unlock_all_skills_stats ? "ON"     : "OFF",
         m->no_skill_cooldown       ? "ON"     : "OFF",
         m->no_skill_energy_cost    ? "ON"     : "OFF",
+        m->one_hit_kill            ? "ON"     : "OFF",
         m->show_fps                ? "ON"     : "OFF",
         (m->fps_cap == 30)         ? "30 FPS" : "60 FPS"
     };
-    int active[7] = {
+    int active[8] = {
         m->unlock_full_version != 0,
         m->unlock_all_progress != 0,
         m->unlock_all_skills_stats != 0,
         m->no_skill_cooldown != 0,
         m->no_skill_energy_cost != 0,
+        m->one_hit_kill != 0,
         m->show_fps != 0,
         m->fps_cap == 30
     };
 
-    float row_y0 = py + 62.0f;
-    float row_h  = 42.0f;
-    float row_gap = 6.0f;
-    for (int i = 0; i < 7; i++) {
+    float row_y0 = py + 56.0f;
+    float row_h  = 40.0f;
+    float row_gap = 5.0f;
+    for (int i = 0; i < 8; i++) {
         float ry = row_y0 + (float)i * (row_h + row_gap);
         int sel = (m->selected == i);
         if (sel) {
@@ -605,10 +608,10 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
         uint8_t lr = sel ? 245 : 195;
         uint8_t lg = sel ? 252 : 215;
         uint8_t lb = sel ? 255 : 235;
-        ovl_text(px + 38.0f, ry + 14.0f, 1.85f, k_labels[i], lr, lg, lb, 255);
+        ovl_text(px + 38.0f, ry + 13.5f, 1.8f, k_labels[i], lr, lg, lb, 255);
 
         // Right-aligned status pill
-        float pill_w = 112.0f, pill_h = 28.0f;
+        float pill_w = 112.0f, pill_h = 26.0f;
         float pill_x = px + pw - 20.0f - pill_w - 14.0f;
         float pill_y = ry + (row_h - pill_h) * 0.5f;
         if (active[i]) {
@@ -618,8 +621,8 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
             ovl_rect(pill_x, pill_y, pill_w, pill_h, 38, 48, 66, 230);
             ovl_rect(pill_x, pill_y, pill_w, 2.0f, 95, 115, 145, 200);
         }
-        float vw = ovl_text_width(vals[i], 1.8f);
-        ovl_text(pill_x + (pill_w - vw) * 0.5f, pill_y + 7.5f, 1.8f, vals[i],
+        float vw = ovl_text_width(vals[i], 1.75f);
+        ovl_text(pill_x + (pill_w - vw) * 0.5f, pill_y + 7.0f, 1.75f, vals[i],
                  active[i] ? 235 : 185, active[i] ? 255 : 200, active[i] ? 242 : 215, 255);
     }
 

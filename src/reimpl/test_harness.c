@@ -31,6 +31,7 @@ typedef enum {
     EV_FILLRAGE,
     EV_SAVEPROFILE,
     EV_TESTBF,
+    EV_TESTOHK,
 } EventKind;
 
 typedef enum {
@@ -69,9 +70,11 @@ static volatile int32_t g_pending_dumpstats = 0;
 static volatile int32_t g_pending_fillrage = 0;
 static volatile int32_t g_pending_saveprofile = 0;
 static volatile int32_t g_pending_testbf = 0;
+static volatile int32_t g_pending_testohk = 0;
 static char g_pending_scene_name[64];
 static char g_pending_scene_wm[32];
 static char g_pending_dump_tag[64];
+static char g_pending_ohk_tag[64];
 static char g_cur_stage[64] = "boot";
 
 static void write_heartbeat(const char *phase, const char *stage, uint32_t swap_idx, int done) {
@@ -262,6 +265,15 @@ void test_harness_init(void) {
                 ev.kind = EV_TESTBF;
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "testohk") == 0) {
+            t3[0] = '\0';
+            if (sscanf(p, "%*s %31s %63s", t1, t3) >= 1) {
+                ev.kind = EV_TESTOHK;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                snprintf(ev.name, sizeof(ev.name), "%s", t3[0] ? t3 : "ohk");
                 g_events[g_event_cnt++] = ev;
             }
         } else if (strcasecmp(cmd, "quit") == 0) {
@@ -475,6 +487,10 @@ void test_harness_before_swap(uint32_t swap_idx) {
         } else if (ev->kind == EV_TESTBF && swap_idx >= f0) {
             ev->done = 1;
             __atomic_store_n(&g_pending_testbf, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_TESTOHK && swap_idx >= f0) {
+            ev->done = 1;
+            snprintf(g_pending_ohk_tag, sizeof(g_pending_ohk_tag), "%s", ev->name);
+            __atomic_store_n(&g_pending_testohk, 1, __ATOMIC_RELEASE);
         } else if (ev->kind == EV_QUIT && swap_idx >= f0) {
             ev->done = 1;
             should_quit = 1;
@@ -507,8 +523,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     int32_t do_rage   = __atomic_exchange_n(&g_pending_fillrage, 0, __ATOMIC_ACQ_REL);
     int32_t do_save   = __atomic_exchange_n(&g_pending_saveprofile, 0, __ATOMIC_ACQ_REL);
     int32_t do_testbf = __atomic_exchange_n(&g_pending_testbf, 0, __ATOMIC_ACQ_REL);
+    int32_t do_ohk    = __atomic_exchange_n(&g_pending_testohk, 0, __ATOMIC_ACQ_REL);
     int32_t sidx = __atomic_exchange_n(&g_pending_scene_idx, -1, __ATOMIC_ACQ_REL);
-    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save && !do_testbf) || !il2cpp_mod_ptr) return;
+    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save && !do_testbf && !do_ohk) || !il2cpp_mod_ptr) return;
 
     const so_module *il2cpp = (const so_module *)il2cpp_mod_ptr;
     typedef void *(*fn_domain_get_t)(void);
@@ -533,6 +550,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_unload_unused_method = NULL;
     static void *s_gc_collect_method = NULL;
     static void *s_find_obj_method = NULL;
+    static void *s_find_objs_method = NULL;
     static void *s_cls_gdm = NULL;
     static void *s_cls_gcfg = NULL;
     static void *s_cls_udm = NULL;
@@ -544,6 +562,12 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_cls_ms  = NULL;
     static void *s_cls_cpm = NULL;
     static void *s_cls_cppm = NULL;
+    static void *s_cls_hurtable = NULL;
+    static void *s_cls_hurtargs = NULL;
+    static void *s_cls_layerinfo = NULL;
+    static void *s_cls_comp = NULL;
+    static void *s_cls_go = NULL;
+    static void *s_cls_uobj = NULL;
     static void *s_gdm_get_mission_lvl = NULL;
     static void *s_gdm_get_mission = NULL;
     static void *s_gcfg_set_mission = NULL;
@@ -620,15 +644,18 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
                     }
                 }
             }
-            if (!s_find_obj_method) {
+            if (!s_find_obj_method || !s_find_objs_method) {
                 void *cls = fn_cls(img, "UnityEngine", "Object");
                 if (cls) {
+                    if (!s_cls_uobj) s_cls_uobj = cls;
                     void *iter = NULL, *m = NULL;
                     while ((m = fn_meths(cls, &iter)) != NULL) {
                         const char *mn = fn_mname(m);
-                        if (mn && strcmp(mn, "FindObjectOfType") == 0 && fn_pcnt(m) == 1u) {
+                        if (!mn || fn_pcnt(m) != 1u) continue;
+                        if (!s_find_obj_method && strcmp(mn, "FindObjectOfType") == 0) {
                             s_find_obj_method = m;
-                            break;
+                        } else if (!s_find_objs_method && strcmp(mn, "FindObjectsOfType") == 0) {
+                            s_find_objs_method = m;
                         }
                     }
                 }
@@ -695,6 +722,11 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             if (!s_cls_ms)  s_cls_ms  = fn_cls(img, "System.IO", "MemoryStream");
             if (!s_cls_cpm) s_cls_cpm = fn_cls(img, "Rayark.Implosion.CheckPoint", "CheckPointManager");
             if (!s_cls_cppm) s_cls_cppm = fn_cls(img, "Rayark.Implosion.CheckPoint", "CheckPointPersistenceManager");
+            if (!s_cls_hurtable) s_cls_hurtable = fn_cls(img, "Rayark.Implosion", "Hurtable");
+            if (!s_cls_hurtargs) s_cls_hurtargs = fn_cls(img, "Rayark.Implosion", "HurtArgs");
+            if (!s_cls_layerinfo) s_cls_layerinfo = fn_cls(img, "", "LayerInfo");
+            if (!s_cls_comp) s_cls_comp = fn_cls(img, "UnityEngine", "Component");
+            if (!s_cls_go) s_cls_go = fn_cls(img, "UnityEngine", "GameObject");
         }
         LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p GCfg=%p UDM=%p PCA=%p WMA=%p SC=%p",
              s_load_scene_method, s_unload_unused_method, s_find_obj_method,
@@ -767,6 +799,74 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             int64_t blen = rlen ? *(int64_t *)s_unbox(rlen) : -1;
             LOGI("[PROBE:BF] BinaryFormatter.Serialize(MemoryStream, obj=%p) bytes=%lld exc=%p (ctor=%p/%p)",
                  target_obj, (long long)blen, exc_ser, exc_bf, exc_ms);
+        }
+        impl_log_flush();
+    }
+
+    if (do_ohk && s_find_objs_method && s_cls_hurtable && s_cls_hurtargs && s_cls_layerinfo &&
+        s_cls_comp && s_cls_go && s_cls_uobj && s_cls_get_type && s_type_get_obj && s_mfromname && s_obj_new && s_unbox) {
+        void *exc = NULL;
+        void *ht_t = s_type_get_obj(s_cls_get_type(s_cls_hurtable));
+        void *a_ht[1] = { ht_t };
+        uint8_t *arr = (uint8_t *)s_invoke(s_find_objs_method, NULL, a_ht, &exc);
+        void *m_li_inst = s_mfromname(s_cls_layerinfo, "get_Instance", 0);
+        uint8_t *li = m_li_inst ? (uint8_t *)s_invoke(m_li_inst, NULL, NULL, &exc) : NULL;
+        uint32_t friendly_mask = li ? (*(uint32_t *)(li + 0x38) | *(uint32_t *)(li + 0x48)) : 0u;
+        uint32_t enemy_mask    = li ? *(uint32_t *)(li + 0x58) : 0u;
+        void *m_get_go    = s_mfromname(s_cls_comp, "get_gameObject", 0);
+        void *m_get_layer = s_mfromname(s_cls_go, "get_layer", 0);
+        void *m_get_tag   = s_mfromname(s_cls_go, "get_tag", 0);
+        void *m_get_name  = s_mfromname(s_cls_uobj, "get_name", 0);
+        void *m_hurt1     = s_mfromname(s_cls_hurtable, "Hurt", 1);
+        void *m_ha_ctor   = s_mfromname(s_cls_hurtargs, ".ctor", 0);
+        int32_t cnt = arr ? *(int32_t *)(arr + 0x0c) : 0;
+        LOGI("[PROBE:OHK:%s] Found %d Hurtable(s) (friendly_mask=0x%x enemy_mask=0x%x)",
+             g_pending_ohk_tag, (int)cnt, (unsigned)friendly_mask, (unsigned)enemy_mask);
+
+        int tested_player = 0, tested_ally = 0, tested_enemy = 0;
+        for (int32_t i = 0; i < cnt && i < 64; i++) {
+            uint8_t *ht = *(uint8_t **)(arr + 0x10 + (uint32_t)i * 4u);
+            if (!ht || *(void **)(ht + 0x08) == NULL) continue;
+            uint8_t *health = *(uint8_t **)(ht + 0x1c);
+            void *go = m_get_go ? s_invoke(m_get_go, ht, NULL, &exc) : NULL;
+            void *rlayer = (go && m_get_layer) ? s_invoke(m_get_layer, go, NULL, &exc) : NULL;
+            int32_t layer = rlayer ? *(int32_t *)s_unbox(rlayer) : -1;
+            void *rtag = (go && m_get_tag) ? s_invoke(m_get_tag, go, NULL, &exc) : NULL;
+            void *rname = (go && m_get_name) ? s_invoke(m_get_name, go, NULL, &exc) : NULL;
+            char tag[32], gname[64];
+            th_il2cpp_str_ascii(rtag, tag, sizeof(tag));
+            th_il2cpp_str_ascii(rname, gname, sizeof(gname));
+            float hp_before = health ? *(float *)(health + 0x38) : -1.0f;
+            float max_hp    = health ? *(float *)(health + 0x30) : -1.0f;
+            uint32_t bit = (layer >= 0) ? (1u << ((uint32_t)layer & 31u)) : 0u;
+            int is_p1 = (li && (bit & *(uint32_t *)(li + 0x38)) != 0) || strcmp(tag, "Player") == 0;
+            int is_p2 = (li && (bit & *(uint32_t *)(li + 0x48)) != 0);
+            int is_pe = (li && (bit & enemy_mask) != 0);
+            LOGI("[PROBE:OHK:%s]   [%d] name=%s layer=%d tag=%s P1=%d P2=%d PE=%d hp=%.1f/%.1f",
+                 g_pending_ohk_tag, (int)i, gname, (int)layer, tag, is_p1, is_p2, is_pe, hp_before, max_hp);
+
+            if (!health || hp_before <= 0.0f || !m_hurt1 || !m_ha_ctor) continue;
+            int kind = 0; // 1=player, 2=ally, 3=enemy
+            if (is_p1 && !tested_player) { kind = 1; tested_player = 1; }
+            else if (is_p2 && !is_p1 && !tested_ally) { kind = 2; tested_ally = 1; }
+            else if (is_pe && !is_p1 && !is_p2 && !tested_enemy) { kind = 3; tested_enemy = 1; }
+            if (!kind) continue;
+
+            uint8_t *ha = (uint8_t *)s_obj_new(s_cls_hurtargs);
+            if (!ha) continue;
+            exc = NULL;
+            s_invoke(m_ha_ctor, ha, NULL, &exc);
+            float test_dmg = (kind == 3) ? 1.0f : 10.0f;
+            *(float *)(ha + 0x34) = test_dmg;
+            void *ah[1] = { ha };
+            exc = NULL;
+            s_invoke(m_hurt1, ht, ah, &exc);
+            float hp_after = *(float *)(health + 0x38);
+            float out_dmg  = *(float *)(ha + 0x4c);
+            LOGI("[PROBE:OHK:%s]   HIT %s (%s): in_dmg=%.1f out_dmg=%.1f hp=%.1f -> %.1f (dead=%d, exc=%p)",
+                 g_pending_ohk_tag,
+                 kind == 1 ? "PLAYER" : (kind == 2 ? "ALLY" : "ENEMY"),
+                 gname, test_dmg, out_dmg, hp_before, hp_after, (hp_after <= 0.0f) ? 1 : 0, exc);
         }
         impl_log_flush();
     }

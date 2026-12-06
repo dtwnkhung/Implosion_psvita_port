@@ -17,15 +17,19 @@ extern "C" {
 //   and expands ARK inventory capacity to 999 per slot type.
 // - enable_no_skill_cooldown: removes active skill cooldown / OVERHEAT wait timer.
 // - enable_no_skill_energy: allows using active skills with 0 Rage cost (even at 0 Rage).
+// - enable_one_hit_kill: boosts player/enemy-layer incoming damage to lethal values (strictly
+//   excludes Player & Ally layers while preserving scripted boss phase breakpoints).
 void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
                                  int enable_all_progress, int enable_all_skills_stats,
-                                 int enable_no_skill_cooldown, int enable_no_skill_energy);
+                                 int enable_no_skill_cooldown, int enable_no_skill_energy,
+                                 int enable_one_hit_kill);
 
 // Live runtime toggle invoked from the in-game PS Vita config menu (L+R+START).
 // Installs any newly enabled hook groups on demand and flips live enable flags immediately.
 void il2cpp_unlock_hooks_update(int enable_full_version,
                                 int enable_all_progress, int enable_all_skills_stats,
-                                int enable_no_skill_cooldown, int enable_no_skill_energy);
+                                int enable_no_skill_cooldown, int enable_no_skill_energy,
+                                int enable_one_hit_kill);
 
 #ifdef __cplusplus
 }

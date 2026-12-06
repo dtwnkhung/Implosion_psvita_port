@@ -80,6 +80,7 @@ static int          g_cfg_unlock_all_progress = 0; // 1 = unlock all chapters/st
 static int          g_cfg_unlock_all_skills_stats = 0; // 1 = max Warmech Lv30 stats, 9999999 Credits & unlock all ARK skills/chips in shop
 static int          g_cfg_no_skill_cooldown = 0; // 1 = use active skills with 0 cooldown (no OVERHEAT)
 static int          g_cfg_no_skill_energy   = 0; // 1 = use active skills with 0 Rage energy cost (even at 0 Rage)
+static int          g_cfg_one_hit_kill      = 0; // 1 = kill enemies in one hit (Player & Allies protected)
 static int          g_disp_w          = 960;
 static int          g_disp_h          = 544;
 
@@ -157,16 +158,17 @@ static void load_runtime_config(void) {
                 else if (strncmp(line, "unlock_all_skills_stats", 23) == 0) g_cfg_unlock_all_skills_stats = (v != 0);
                 else if (strncmp(line, "no_skill_cooldown", 17) == 0) g_cfg_no_skill_cooldown = (v != 0);
                 else if (strncmp(line, "no_skill_energy_cost", 20) == 0) g_cfg_no_skill_energy = (v != 0);
+                else if (strncmp(line, "one_hit_kill", 12) == 0) g_cfg_one_hit_kill = (v != 0);
             }
         }
         line = nl;
     }
     apply_render_scale_dims(req_scale);
-    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d) unlock_full_version=%d unlock_all_progress=%d unlock_all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d",
+    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d) unlock_full_version=%d unlock_all_progress=%d unlock_all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d one_hit_kill=%d",
          g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, (int)g_cfg_max_3d_tex_dim, g_cfg_video_en,
          g_cfg_render_scale, req_scale, g_disp_w, g_disp_h,
          g_cfg_unlock_full_version, g_cfg_unlock_all_progress, g_cfg_unlock_all_skills_stats,
-         g_cfg_no_skill_cooldown, g_cfg_no_skill_energy);
+         g_cfg_no_skill_cooldown, g_cfg_no_skill_energy, g_cfg_one_hit_kill);
 }
 
 int egl_shim_obb_readahead(void) { return g_cfg_obb_readahead; }
@@ -247,6 +249,10 @@ int egl_shim_no_skill_energy(void) {
     return g_cfg_no_skill_energy;
 }
 
+int egl_shim_one_hit_kill(void) {
+    return g_cfg_one_hit_kill;
+}
+
 static volatile int g_menu_open = 0;
 static volatile int g_menu_selected = 0;
 static volatile uint64_t g_menu_saved_until_us = 0;
@@ -268,6 +274,7 @@ static void save_runtime_config(void) {
                      "unlock_all_skills_stats=%d\n"
                      "no_skill_cooldown=%d\n"
                      "no_skill_energy_cost=%d\n"
+                     "one_hit_kill=%d\n"
                      "rebase_state_cache=%d\nobb_readahead=%d\nthread_affinity=%d\nobb_verify=%d\ntex_cache_wide=%d\ndxt_compress=%d\ngl_state_filter=%d\nshader_opt_unsafe=%d\ndraw_timers=%d\nscene_trace=%d\npool_telemetry=%d\nring_safe_overflow=%d\ncache_trim_kb=%d\nvgl_ram_mb=%d\nvgl_param_mb=%d\nvgl_cdram_mb=%d\nscratch_trim=%d\nvgl_diagnostics=%d\nhang_log_s=%d\nhang_dump_s=%d\nthreads_telemetry=%d\n",
                      g_show_perf_hud ? 1 : 0,
                      g_cfg_render_scale,
@@ -280,6 +287,7 @@ static void save_runtime_config(void) {
                      g_cfg_unlock_all_skills_stats ? 1 : 0,
                      g_cfg_no_skill_cooldown ? 1 : 0,
                      g_cfg_no_skill_energy ? 1 : 0,
+                     g_cfg_one_hit_kill ? 1 : 0,
                      g_cfg_rebase_state_cache, g_cfg_obb_readahead, g_cfg_thread_affinity, g_cfg_obb_verify, g_cfg_tex_cache_wide, g_cfg_dxt_compress, g_cfg_gl_state_filter, g_cfg_shader_opt_unsafe, g_cfg_draw_timers, g_cfg_scene_trace, g_cfg_pool_telemetry, g_cfg_ring_safe_overflow, g_cfg_cache_trim_kb, g_cfg_vgl_ram_mb, g_cfg_vgl_param_mb, g_cfg_vgl_cdram_mb, g_cfg_scratch_trim, g_cfg_vgl_diagnostics, g_cfg_hang_log_s, g_cfg_hang_dump_s, g_cfg_threads_telemetry);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
     SceUID fd = sceIoOpen(DATA_PATH "config.ini", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
@@ -287,9 +295,9 @@ static void save_runtime_config(void) {
         sceIoWrite(fd, buf, (SceSize)n);
         sceIoClose(fd);
         g_menu_saved_until_us = sceKernelGetProcessTimeWide() + 2500000ULL;
-        LOGI("[CFG] Saved config.ini (full_ver=%d all_prog=%d skills_stats=%d no_cd=%d no_energy=%d show_fps=%d fps_cap=%d)",
+        LOGI("[CFG] Saved config.ini (full_ver=%d all_prog=%d skills_stats=%d no_cd=%d no_energy=%d ohk=%d show_fps=%d fps_cap=%d)",
              g_cfg_unlock_full_version, g_cfg_unlock_all_progress, g_cfg_unlock_all_skills_stats,
-             g_cfg_no_skill_cooldown, g_cfg_no_skill_energy,
+             g_cfg_no_skill_cooldown, g_cfg_no_skill_energy, g_cfg_one_hit_kill,
              g_show_perf_hud, g_cfg_fps_cap);
     } else {
         LOGW("[CFG] Failed to write %sconfig.ini (rc=0x%08x)", DATA_PATH, (unsigned)fd);
@@ -314,13 +322,13 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
     }
     if (newly_pressed & SCE_CTRL_UP) {
         int s = g_menu_selected - 1;
-        if (s < 0) s = 6;
+        if (s < 0) s = 7;
         g_menu_selected = s;
         return;
     }
     if (newly_pressed & SCE_CTRL_DOWN) {
         int s = g_menu_selected + 1;
-        if (s > 6) s = 0;
+        if (s > 7) s = 0;
         g_menu_selected = s;
         return;
     }
@@ -348,9 +356,13 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
                 unlock_changed = 1;
                 break;
             case 5:
-                g_show_perf_hud = !g_show_perf_hud;
+                g_cfg_one_hit_kill = !g_cfg_one_hit_kill;
+                unlock_changed = 1;
                 break;
             case 6:
+                g_show_perf_hud = !g_show_perf_hud;
+                break;
+            case 7:
                 g_cfg_fps_cap = (g_cfg_fps_cap == 30) ? 0 : 30;
                 break;
             default:
@@ -361,7 +373,8 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
                                        g_cfg_unlock_all_progress,
                                        g_cfg_unlock_all_skills_stats,
                                        g_cfg_no_skill_cooldown,
-                                       g_cfg_no_skill_energy);
+                                       g_cfg_no_skill_energy,
+                                       g_cfg_one_hit_kill);
         }
         save_runtime_config();
     }
@@ -4515,6 +4528,7 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         ms.unlock_all_skills_stats = g_cfg_unlock_all_skills_stats;
         ms.no_skill_cooldown       = g_cfg_no_skill_cooldown;
         ms.no_skill_energy_cost    = g_cfg_no_skill_energy;
+        ms.one_hit_kill            = g_cfg_one_hit_kill;
         ms.show_fps                = g_show_perf_hud;
         ms.fps_cap                 = g_cfg_fps_cap;
         ms.saved_flash             = (now < g_menu_saved_until_us) ? 1 : 0;

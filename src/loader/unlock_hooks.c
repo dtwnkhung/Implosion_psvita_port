@@ -12,6 +12,7 @@ enum {
     RVA_GAMEDATA_IS_CHAPTER_UNLOCKED       = 0x00473c90u,
     RVA_GAMEDATA_CHECK_JONATHAN_UNLOCKED   = 0x00473ea0u,
     RVA_IAP_GET_IS_FULL_VERSION            = 0x004b34e0u,
+    RVA_HURTABLE_HURT_INTERNAL             = 0x004ace38u,
     RVA_IAP_TRIAL_AWAKE                    = 0x004b3690u,
     RVA_IAP_TRIAL_GET_IS_FULL_VERSION      = 0x004b3ea0u,
     RVA_ENH_IS_LEVEL_SUFFICIENT            = 0x004e281cu,
@@ -36,6 +37,7 @@ enum {
     RVA_SKILL_MECANIM_PRE_UPDATE           = 0x006a7764u,
     RVA_SKILL_MAKE_COOLDOWN                = 0x006a7b58u,
     RVA_SLOT_USE                           = 0x006a7e18u,
+    RVA_LAYER_INFO_GET_INSTANCE            = 0x006fe9fcu,
     RVA_USER_PROFILE_CREATE_INITIAL        = 0x0099b8e8u,
     RVA_USER_PROFILE_ON_DESERIALIZED       = 0x0099bf00u,
     RVA_USER_PROFILE_IS_JONATHAN_UNLOCKED  = 0x0099c174u,
@@ -49,6 +51,9 @@ enum {
     RVA_USER_PROFILE_GET_MONEY             = 0x0099d16cu,
     RVA_USER_PROFILE_SET_MONEY             = 0x0099d1f8u,
     RVA_USER_PROFILE_GET_IS_EXPERT_MODE_ON = 0x0099d4a4u,
+    RVA_COMPONENT_GET_GAMEOBJ              = 0x00f6d1b8u,
+    RVA_GAMEOBJECT_GET_TAG                 = 0x00f6d9e0u,
+    RVA_GAMEOBJECT_GET_LAYER               = 0x00f76048u,
 };
 
 typedef uint32_t (*fn_u32_4_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
@@ -66,12 +71,14 @@ static volatile int g_enable_all_progress      = 0;
 static volatile int g_enable_all_skills_stats  = 0;
 static volatile int g_enable_no_skill_cooldown = 0;
 static volatile int g_enable_no_skill_energy   = 0;
+static volatile int g_enable_one_hit_kill      = 0;
 
 static int g_iap_installed            = 0;
 static int g_profile_shared_installed = 0;
 static int g_prog_installed           = 0;
 static int g_skills_installed         = 0;
 static int g_combat_skills_installed  = 0;
+static int g_one_hit_kill_installed   = 0;
 
 static void *g_active_profile = NULL;
 static void *g_maxed_profile  = NULL;
@@ -110,6 +117,7 @@ static fn_u32_4_t  g_orig_slot_has_enough_rage  = NULL;
 static fn_void_4_t g_orig_skill_mecanim_pre     = NULL;
 static fn_void_4_t g_orig_skill_make_cd         = NULL;
 static fn_u32_4_t  g_orig_skill_slot_use        = NULL;
+static fn_void_4_t g_orig_hurtable_hurt         = NULL;
 
 // --- Group 1: Offline Full Version (IAP) ---
 static uint32_t hook_iap_get_is_full(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
@@ -737,6 +745,83 @@ static uint32_t hook_skill_slot_use(uintptr_t a0, uintptr_t a1, uintptr_t a2, ui
     return ret;
 }
 
+// --- Group 5: One Hit Kill (Enemy layers only; Player & Allies strictly protected) ---
+// Hooks Rayark.Implosion.Hurtable._Hurt(Hurtable *this, HurtArgs *args), which is the
+// single entry point for melee, guns, lasers, missiles, mines, and all Warmech/Retrofit skills.
+// Uses Implosion's own LayerInfo masks (_P1AllMask +0x38, _P2AllMask +0x48, _PEAllMask +0x58)
+// plus GameObject.tag != "Player" defense-in-depth, and keeps IHurtFilters intact so Boss
+// super armor & enemy shields shatter in 1 hit while scripted phase breakpoints remain safe.
+static int gameobject_has_player_tag(uintptr_t go) {
+    if (!go || !g_il2cpp_base) return 0;
+    fn_ptr_4_t fn_get_tag = (fn_ptr_4_t)(g_il2cpp_base + RVA_GAMEOBJECT_GET_TAG);
+    void *tag_str = fn_get_tag(go, 0, 0, 0);
+    if (!tag_str) return 0;
+    char tag_buf[32];
+    if (il2cpp_str_to_ascii(tag_str, tag_buf, sizeof(tag_buf)) <= 0) return 0;
+    return strcmp(tag_buf, "Player") == 0;
+}
+
+static void hook_hurtable_hurt(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_one_hit_kill && a0 && a1 && g_il2cpp_base) {
+        float *dmg_p = (float *)((uint8_t *)a1 + 0x34); // HurtArgs.damage
+        float orig_dmg = *dmg_p;
+        if (orig_dmg > 0.0f && *(void **)((uint8_t *)a0 + 0x08) != NULL) {
+            fn_ptr_4_t fn_get_go    = (fn_ptr_4_t)(g_il2cpp_base + RVA_COMPONENT_GET_GAMEOBJ);
+            fn_i32_4_t fn_get_layer = (fn_i32_4_t)(g_il2cpp_base + RVA_GAMEOBJECT_GET_LAYER);
+            fn_ptr_4_t fn_get_li    = (fn_ptr_4_t)(g_il2cpp_base + RVA_LAYER_INFO_GET_INSTANCE);
+
+            void *go = fn_get_go(a0, 0, 0, 0);
+            uint8_t *li = (uint8_t *)fn_get_li(0, 0, 0, 0);
+            if (go && li) {
+                uint32_t friendly_mask = *(uint32_t *)(li + 0x38) | *(uint32_t *)(li + 0x48);
+                uint32_t enemy_mask    = *(uint32_t *)(li + 0x58);
+                int32_t layer = fn_get_layer((uintptr_t)go, 0, 0, 0);
+                uint32_t bit  = 1u << ((uint32_t)layer & 31u);
+                int is_friendly = ((bit & friendly_mask) != 0) || gameobject_has_player_tag((uintptr_t)go);
+                int is_enemy    = ((bit & enemy_mask) != 0);
+
+                // Also inspect Hurtable._health (+0x1c -> MHealth) in case hitbox is on a child object
+                uint8_t *health = *(uint8_t **)((uint8_t *)a0 + 0x1c);
+                if (health && *(void **)(health + 0x08) != NULL) {
+                    void *hgo = fn_get_go((uintptr_t)health, 0, 0, 0);
+                    if (hgo && hgo != go) {
+                        int32_t hlayer = fn_get_layer((uintptr_t)hgo, 0, 0, 0);
+                        uint32_t hbit  = 1u << ((uint32_t)hlayer & 31u);
+                        if (((hbit & friendly_mask) != 0) || gameobject_has_player_tag((uintptr_t)hgo)) {
+                            is_friendly = 1;
+                        }
+                        if ((hbit & enemy_mask) != 0) {
+                            is_enemy = 1;
+                        }
+                    }
+                }
+
+                if (is_enemy && !is_friendly) {
+                    float target_dmg = 9999999.0f;
+                    float cur_hp = -1.0f, max_hp = -1.0f;
+                    if (health) {
+                        max_hp = *(float *)(health + 0x30);
+                        cur_hp = *(float *)(health + 0x38);
+                        if (max_hp > 500000.0f && max_hp < 1e12f) {
+                            target_dmg = max_hp * 20.0f;
+                        }
+                    }
+                    if (orig_dmg < target_dmg) {
+                        *dmg_p = target_dmg;
+                        static uint32_t s_ohk_hits = 0;
+                        s_ohk_hits++;
+                        if (s_ohk_hits <= 8u || (s_ohk_hits % 50u) == 0u) {
+                            LOGI("[OHK] enemy hit #%u layer=%d dmg=%.1f -> %.1f (hp=%.1f/%.1f)",
+                                 (unsigned)s_ohk_hits, (int)layer, orig_dmg, target_dmg, cur_hp, max_hp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (g_orig_hurtable_hurt) g_orig_hurtable_hurt(a0, a1, a2, a3);
+}
+
 static int install_arm_hook(so_module *mod, const char *name, uint32_t rva,
                             uint32_t exp0, uint32_t exp1, uintptr_t dst,
                             uintptr_t *out_tramp) {
@@ -902,16 +987,25 @@ static void ensure_hook_groups_installed(so_module *mod) {
         newly += g_combat_skills_installed;
     }
 
+    if (g_enable_one_hit_kill && !g_one_hit_kill_installed) {
+        g_one_hit_kill_installed += install_arm_hook(mod, "Hurtable._Hurt",
+                                                     RVA_HURTABLE_HURT_INTERNAL, 0xe92d4c70u, 0xe28db010u,
+                                                     (uintptr_t)hook_hurtable_hurt,
+                                                     (uintptr_t *)&g_orig_hurtable_hurt);
+        newly += g_one_hit_kill_installed;
+    }
+
     if (newly > 0) {
-        LOGI("[UNLOCK] Installed %d/3 full-version + %d/4 shared-profile + %d/10 progress + %d/11 skills/stats + %d/6 combat-skill hooks (base=0x%08x)",
+        LOGI("[UNLOCK] Installed %d/3 full-version + %d/4 shared-profile + %d/10 progress + %d/11 skills/stats + %d/6 combat-skill + %d/1 ohk hooks (base=0x%08x)",
              g_iap_installed, g_profile_shared_installed, g_prog_installed, g_skills_installed,
-             g_combat_skills_installed, (unsigned)mod->load_addr);
+             g_combat_skills_installed, g_one_hit_kill_installed, (unsigned)mod->load_addr);
     }
 }
 
 void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
                                  int enable_all_progress, int enable_all_skills_stats,
-                                 int enable_no_skill_cooldown, int enable_no_skill_energy) {
+                                 int enable_no_skill_cooldown, int enable_no_skill_energy,
+                                 int enable_one_hit_kill) {
     if (!mod || !mod->load_addr) return;
     g_il2cpp_mod  = mod;
     g_il2cpp_base = mod->load_addr;
@@ -920,32 +1014,35 @@ void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
     g_enable_all_skills_stats  = enable_all_skills_stats ? 1 : 0;
     g_enable_no_skill_cooldown = enable_no_skill_cooldown ? 1 : 0;
     g_enable_no_skill_energy   = enable_no_skill_energy ? 1 : 0;
+    g_enable_one_hit_kill      = enable_one_hit_kill ? 1 : 0;
 
     // Always install lightweight passive UserProfile lifecycle hooks so live toggling
     // from the L+R+START menu always has the active UserProfile pointer.
     ensure_hook_groups_installed(mod);
     if (!g_enable_full_version && !g_enable_all_progress && !g_enable_all_skills_stats &&
-        !g_enable_no_skill_cooldown && !g_enable_no_skill_energy) {
+        !g_enable_no_skill_cooldown && !g_enable_no_skill_energy && !g_enable_one_hit_kill) {
         LOGI("[UNLOCK] Runtime cheats disabled by config (all Trainer toggles OFF)");
     }
 }
 
 void il2cpp_unlock_hooks_update(int enable_full_version,
                                 int enable_all_progress, int enable_all_skills_stats,
-                                int enable_no_skill_cooldown, int enable_no_skill_energy) {
+                                int enable_no_skill_cooldown, int enable_no_skill_energy,
+                                int enable_one_hit_kill) {
     int prev_skills = g_enable_all_skills_stats;
     g_enable_full_version      = enable_full_version ? 1 : 0;
     g_enable_all_progress      = enable_all_progress ? 1 : 0;
     g_enable_all_skills_stats  = enable_all_skills_stats ? 1 : 0;
     g_enable_no_skill_cooldown = enable_no_skill_cooldown ? 1 : 0;
     g_enable_no_skill_energy   = enable_no_skill_energy ? 1 : 0;
+    g_enable_one_hit_kill      = enable_one_hit_kill ? 1 : 0;
     if (!prev_skills && g_enable_all_skills_stats) {
         g_maxed_profile = NULL; // trigger immediate Lv30 + Credits + ARK upgrade on next profile query
     }
     if (g_il2cpp_mod) {
         ensure_hook_groups_installed(g_il2cpp_mod);
     }
-    LOGI("[UNLOCK] Runtime flags updated: full_version=%d all_progress=%d all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d",
+    LOGI("[UNLOCK] Runtime flags updated: full_version=%d all_progress=%d all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d one_hit_kill=%d",
          g_enable_full_version, g_enable_all_progress, g_enable_all_skills_stats,
-         g_enable_no_skill_cooldown, g_enable_no_skill_energy);
+         g_enable_no_skill_cooldown, g_enable_no_skill_energy, g_enable_one_hit_kill);
 }
