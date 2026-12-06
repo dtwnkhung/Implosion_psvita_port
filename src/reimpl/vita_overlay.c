@@ -347,9 +347,9 @@ void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, con
         ovl_text((960.0f - dw) * 0.5f, 360.0f, 1.8f, detail_line, 130, 185, 225, 230);
     }
 
-    const char *hint = "FIRST LAUNCH COMPILES SHADERS TO CACHE (SUBSEQUENT BOOTS ARE FAST)";
-    float hw = ovl_text_width(hint, 1.4f);
-    ovl_text((960.0f - hw) * 0.5f, 444.0f, 1.4f, hint, 110, 150, 185, 200);
+    const char *hint = "PRESS L+R+START IN-GAME FOR VITA MENU  |  L+R+SELECT FOR FPS HUD";
+    float hw = ovl_text_width(hint, 1.45f);
+    ovl_text((960.0f - hw) * 0.5f, 444.0f, 1.45f, hint, 120, 170, 210, 220);
 
     ovl_flush(saved, 1);
     vglSwapBuffers(GL_FALSE);
@@ -357,7 +357,8 @@ void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, con
 }
 
 void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_t misses,
-                                     uint32_t last_ms, const VitaOverlaySavedState *saved) {
+                                     uint32_t last_ms, int do_swap,
+                                     const VitaOverlaySavedState *saved) {
     if (!g_ovl_ready) return;
     g_nverts = 0;
 
@@ -380,8 +381,9 @@ void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_
                     90, 220, 255, 255, 30, 130, 220, 255);
 
     ovl_flush(saved, 0);
-    vglSwapBuffers(GL_FALSE);
-    glFinish();
+    if (do_swap) {
+        vglSwapBuffers(GL_FALSE);
+    }
 }
 
 static void ovl_tri(float x0, float y0, float x1, float y1, float x2, float y2,
@@ -533,6 +535,103 @@ void vita_overlay_draw_obb_error_banner(const char *asset_name, const VitaOverla
     float w2 = ovl_text_width(l2, 1.4f);
     ovl_text(px + (pw - w1) * 0.5f, py + 11.0f, 1.8f, l1, 255, 215, 110, 255);
     ovl_text(px + (pw - w2) * 0.5f, py + 34.0f, 1.4f, l2, 225, 225, 230, 245);
+
+    ovl_flush(saved, 0);
+}
+
+void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverlaySavedState *saved) {
+    if (!g_ovl_ready || !m) return;
+    g_nverts = 0;
+
+    // Dimmed full-screen backdrop
+    ovl_rect(0.0f, 0.0f, 960.0f, 544.0f, 4, 8, 16, 175);
+
+    // Centered sci-fi modal frame
+    float px = 120.0f, py = 74.0f, pw = 720.0f, ph = 396.0f;
+    ovl_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 56, 188, 255, 235);
+    ovl_rect_grad_v(px, py, pw, ph, 10, 20, 38, 246, 6, 12, 24, 248);
+
+    // Header bar
+    ovl_rect_grad_v(px, py, pw, 54.0f, 18, 42, 74, 255, 12, 26, 48, 255);
+    ovl_rect(px, py + 54.0f, pw, 2.0f, 64, 196, 255, 220);
+
+    const char *title = "IMPLOSION VITA MENU";
+    float tw = ovl_text_width(title, 2.6f);
+    ovl_text(px + (pw - tw) * 0.5f, py + 17.0f, 2.6f, title, 232, 246, 255, 255);
+
+    static const char *k_labels[5] = {
+        "UNLOCK FULL VERSION (NO TRIAL)",
+        "UNLOCK ALL STAGES & WARMECHS",
+        "UNLOCK ALL SKILLS & MAX STATS",
+        "SHOW FPS / RAM HUD",
+        "FPS CAP"
+    };
+    const char *vals[5] = {
+        m->unlock_full_version     ? "ON"     : "OFF",
+        m->unlock_all_progress     ? "ON"     : "OFF",
+        m->unlock_all_skills_stats ? "ON"     : "OFF",
+        m->show_fps                ? "ON"     : "OFF",
+        (m->fps_cap == 30)         ? "30 FPS" : "60 FPS"
+    };
+    int active[5] = {
+        m->unlock_full_version != 0,
+        m->unlock_all_progress != 0,
+        m->unlock_all_skills_stats != 0,
+        m->show_fps != 0,
+        m->fps_cap == 30
+    };
+
+    float row_y0 = py + 72.0f;
+    float row_h  = 46.0f;
+    float row_gap = 6.0f;
+    for (int i = 0; i < 5; i++) {
+        float ry = row_y0 + (float)i * (row_h + row_gap);
+        int sel = (m->selected == i);
+        if (sel) {
+            ovl_rect(px + 20.0f, ry, pw - 40.0f, row_h, 24, 72, 118, 235);
+            ovl_rect(px + 20.0f, ry, 5.0f, row_h, 96, 232, 255, 255);
+            ovl_rect(px + 20.0f, ry, pw - 40.0f, 1.5f, 80, 210, 255, 200);
+            ovl_rect(px + 20.0f, ry + row_h - 1.5f, pw - 40.0f, 1.5f, 80, 210, 255, 200);
+        } else {
+            ovl_rect(px + 20.0f, ry, pw - 40.0f, row_h, 12, 24, 42, 195);
+        }
+
+        uint8_t lr = sel ? 245 : 195;
+        uint8_t lg = sel ? 252 : 215;
+        uint8_t lb = sel ? 255 : 235;
+        ovl_text(px + 38.0f, ry + 16.0f, 1.9f, k_labels[i], lr, lg, lb, 255);
+
+        // Right-aligned status pill
+        float pill_w = 112.0f, pill_h = 30.0f;
+        float pill_x = px + pw - 20.0f - pill_w - 14.0f;
+        float pill_y = ry + (row_h - pill_h) * 0.5f;
+        if (active[i]) {
+            ovl_rect(pill_x, pill_y, pill_w, pill_h, 24, 126, 86, 245);
+            ovl_rect(pill_x, pill_y, pill_w, 2.0f, 110, 255, 185, 235);
+        } else {
+            ovl_rect(pill_x, pill_y, pill_w, pill_h, 38, 48, 66, 230);
+            ovl_rect(pill_x, pill_y, pill_w, 2.0f, 95, 115, 145, 200);
+        }
+        float vw = ovl_text_width(vals[i], 1.85f);
+        ovl_text(pill_x + (pill_w - vw) * 0.5f, pill_y + 8.5f, 1.85f, vals[i],
+                 active[i] ? 235 : 185, active[i] ? 255 : 200, active[i] ? 242 : 215, 255);
+    }
+
+    // Footer bar + saved indicator
+    ovl_rect(px + 20.0f, py + ph - 58.0f, pw - 40.0f, 1.5f, 48, 140, 200, 150);
+    if (m->saved_flash) {
+        const char *sv = "SAVED TO CONFIG.INI  (APPLIED LIVE)";
+        float sw = ovl_text_width(sv, 1.55f);
+        ovl_text(px + (pw - sw) * 0.5f, py + ph - 48.0f, 1.55f, sv, 110, 255, 175, 255);
+    } else {
+        const char *note = "CHANGES SAVE AUTOMATICALLY TO CONFIG.INI";
+        float nw = ovl_text_width(note, 1.45f);
+        ovl_text(px + (pw - nw) * 0.5f, py + ph - 48.0f, 1.45f, note, 130, 185, 220, 225);
+    }
+
+    const char *ctrl = "DPAD: MOVE    X / L-R: TOGGLE    O / L+R+START: CLOSE";
+    float cw = ovl_text_width(ctrl, 1.5f);
+    ovl_text(px + (pw - cw) * 0.5f, py + ph - 24.0f, 1.5f, ctrl, 200, 232, 255, 245);
 
     ovl_flush(saved, 0);
 }

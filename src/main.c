@@ -4,6 +4,8 @@
 #include "reimpl/egl_shim.h"
 #include "reimpl/input_vita.h"
 #include "reimpl/logger.h"
+#include "reimpl/crash_handler.h"
+#include "reimpl/test_harness.h"
 #include "jni/unity_jni.h"
 
 #include <stdio.h>
@@ -27,9 +29,13 @@ void *__wrap_memset(void *s, int c, size_t n) {
     return sceClibMemset(s, c, n);
 }
 
-// Tuned in M5 (reduced from 264 MB -> 224 MB; Chapter 1 peak heap_used = 155 MB):
-// leaves ~77 MB OS LPDDR free alongside lean vitaGL pools (ram=20MB, cdram=64MB, phycont=16MB).
-int _newlib_heap_size_user = 224 * 1024 * 1024;
+// Tuned after hw_run_13 (224 MB -> 144 MB): large guest allocs (>=512 KB) and large
+// bionic_mmap regions now use paged SCE_KERNEL_MEMBLOCK_TYPE_USER_RW MemBlocks directly
+// (zero physical fragmentation, immediate return to sys_lpddr on free). Reducing the
+// static sbrk cap from 224 MB to 144 MB gives +80 MB of sys_lpddr (~97 MB in gameplay)
+// for paged large buffers (~60-75 MB peak) and OS/AvPlayer headroom, while leaving
+// ~32-52 MB headroom inside newlib for <512 KB allocations (~92-112 MB Ch4 peak).
+int _newlib_heap_size_user = 144 * 1024 * 1024;
 unsigned int sceUserMainThreadStackSize = 4 * 1024 * 1024;
 
 static so_module g_mod_main;
@@ -72,6 +78,7 @@ int main(int argc, char *argv[]) {
 
     impl_log_init(DATA_PATH "boot.log");
     LOGI("=== Implosion: Never Lose Hope (PS Vita so_loader) M1 Boot ===");
+    crash_handler_install();
     log_free_mem("startup");
 
     // Pre-init vitaGL before loading huge .so segments so CDRAM/GXM pools are cleanly claimed
@@ -91,7 +98,10 @@ int main(int argc, char *argv[]) {
     so_initialize(&g_mod_unity);
     so_initialize(&g_mod_il2cpp);
     LOGI("All .so .init_array constructors completed.");
-    il2cpp_unlock_hooks_install(&g_mod_il2cpp);
+    il2cpp_unlock_hooks_install(&g_mod_il2cpp,
+                                egl_shim_unlock_full_version(),
+                                egl_shim_unlock_all_progress(),
+                                egl_shim_unlock_all_skills_stats());
 
     unity_jni_init();
 
@@ -169,6 +179,7 @@ int main(int argc, char *argv[]) {
         }
         input_vita_poll_and_inject(player);
         jboolean cont = fn_render(&jni, player);
+        test_harness_tick_main_thread(&g_mod_il2cpp);
         frame++;
 #ifdef IMPL_TEST_HARNESS
         if (frame == 1 || (frame % 60) == 0) {

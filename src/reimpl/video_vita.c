@@ -1,3 +1,5 @@
+#include "reimpl/hang_diag.h"
+#include <psp2/kernel/cpu.h>
 #include "reimpl/video_vita.h"
 #include "reimpl/egl_shim.h"
 #include "reimpl/logger.h"
@@ -167,6 +169,19 @@ static void ensure_tex_mtx(void) {
     if (!g_tex_mtx_inited) {
         sceKernelCreateLwMutex(&g_tex_mtx, "vid_tex_mtx", 0, 0, NULL);
         g_tex_mtx_inited = 1;
+    }
+}
+
+static void log_video_mem(const char *stage, int id) {
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) >= 0) {
+        LOGI("[VIDEO-MEM] %s id=%d lpddr=%uKB cdram=%uKB phycont=%uKB",
+             stage, id,
+             (unsigned)(info.size_user / 1024u),
+             (unsigned)(info.size_cdram / 1024u),
+             (unsigned)(info.size_phycont / 1024u));
     }
 }
 
@@ -421,6 +436,40 @@ static inline uint8_t clamp_u8(int v) {
     return (uint8_t)v;
 }
 
+static SceKernelLwMutexWork g_rgba_mtx;
+static volatile int g_rgba_mtx_state = 0;
+
+static void rgba_lock(void) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&g_rgba_mtx_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        sceKernelCreateLwMutex(&g_rgba_mtx, "vid_rgba_mtx", 0, 0, NULL);
+        __atomic_store_n(&g_rgba_mtx_state, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&g_rgba_mtx_state, __ATOMIC_ACQUIRE) != 2) sceKernelDelayThread(100);
+    }
+    sceKernelLockLwMutex(&g_rgba_mtx, 1, NULL);
+}
+
+static void rgba_unlock(void) {
+    sceKernelUnlockLwMutex(&g_rgba_mtx, 1);
+}
+
+static void release_rgba_buf(VitaVideoPlayer *vp) {
+    if (!vp) return;
+    rgba_lock();
+    vp->frame_dirty = 0;
+    if (vp->rgba_buf) {
+        size_t freed = vp->rgba_cap;
+        free(vp->rgba_buf);
+        vp->rgba_buf = NULL;
+        vp->rgba_cap = 0;
+        rgba_unlock();
+        LOGI("[VIDEO-MEM] released rgba_buf id=%d (%uKB)", vp->id, (unsigned)(freed / 1024u));
+        return;
+    }
+    rgba_unlock();
+}
+
 static int ensure_rgba_buf(VitaVideoPlayer *vp, int w, int h) {
     size_t need = (size_t)w * (size_t)h * 4u;
     if (need > vp->rgba_cap) {
@@ -610,6 +659,7 @@ static void generate_procedural_fallback(VitaVideoPlayer *vp) {
 // Cutscene audio pump thread (only opens sceAudioOut if stream has audio)
 // ---------------------------------------------------------------------------
 static int avp_audio_thread(SceSize args, void *argp) {
+    diag_register_thread();
     (void)args;
     VitaVideoPlayer *vp = *(VitaVideoPlayer **)argp;
     int port = -1;
@@ -669,10 +719,12 @@ static int avp_audio_thread(SceSize args, void *argp) {
         LOGI("[VIDEO] Audio port released");
     }
     free(pcm_stage);
+    diag_unregister_thread();
     return 0;
 }
 
 static void stop_avplayer(VitaVideoPlayer *vp) {
+    int was_active = vp->avp_active || avp_valid(vp->avp);
     vp->audio_stop = 1;
     if (vp->audio_tid >= 0) {
         SceUInt timeout = 500000;
@@ -687,6 +739,7 @@ static void stop_avplayer(VitaVideoPlayer *vp) {
     }
     avp_file_force_close(&vp->fctx);
     vp->avp_active = 0;
+    if (was_active) log_video_mem("after_stop", vp->id);
 }
 
 static void normalize_movie_rel(const char *in, char *out, size_t out_sz) {
@@ -821,13 +874,19 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
     // Start cutscene audio pump thread for non-title videos (titlescreen.mp4 has no audio track)
     if (!vp->is_title_bg) {
         vp->audio_stop = 0;
-        vp->audio_tid = sceKernelCreateThread("avp_audio", avp_audio_thread, 0x10000100, 0x10000, 0, 0, NULL);
+        vp->audio_tid = sceKernelCreateThread("avp_audio", avp_audio_thread, 0x10000100, 0x10000, 0, egl_shim_audio_cpu_mask(), NULL);
         if (vp->audio_tid >= 0) {
             VitaVideoPlayer *arg = vp;
-            sceKernelStartThread(vp->audio_tid, sizeof(arg), &arg);
+            int rc = sceKernelStartThread(vp->audio_tid, sizeof(arg), &arg);
+            if (rc < 0) {
+                LOGE("[VIDEO] Failed to start audio thread: 0x%08x", (unsigned)rc);
+                sceKernelDeleteThread(vp->audio_tid);
+                vp->audio_tid = -1;
+            }
         }
     }
     LOGI("[VIDEO] SceAvPlayer ready (handle=0x%08x, out=%dx%d, loop=%d)", (unsigned)h, vp->out_w, vp->out_h, vp->looping);
+    log_video_mem("after_open", vp->id);
     return 0;
 }
 
@@ -852,9 +911,11 @@ static void do_load_player(VitaVideoPlayer *vp) {
     if (vp->is_title_bg) {
         // Preload static fallback frame for titlescreen so the first frame is IMMEDIATELY visible
         // while SceAvPlayer warms up (and stays visible if SceAvPlayer cannot decode on Vita3K).
+        rgba_lock();
         if (load_static_fallback(vp, DATA_PATH "movie_vita/titlescreen_bg.vbg") < 0) {
             generate_procedural_fallback(vp);
         }
+        rgba_unlock();
         // Keep av_ok state: if avp succeeds and emits real frames, they will overwrite rgba_buf!
         vp->using_fallback = av_ok ? 0 : 1;
         vp->load_done = 1;
@@ -866,12 +927,14 @@ static void do_load_player(VitaVideoPlayer *vp) {
         // Cutscene unavailable on this environment -> fill rgba_buf with opaque black (never re-upload
         // stale titlescreen.mp4 pixels!) and deliver 1 clean black frame so EasyMovieTexture fires
         // OnVideoFirstFrameReady, then auto-END after 150 ms so Unity advances immediately.
+        rgba_lock();
         if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0 && vp->rgba_buf) {
             size_t npx = (size_t)vp->out_w * (size_t)vp->out_h;
             uint32_t *p32 = (uint32_t *)vp->rgba_buf;
             for (size_t i = 0; i < npx; i++) p32[i] = 0xFF000000u; // opaque black RGBA
         }
         vp->frame_dirty = 1;
+        rgba_unlock();
         vp->first_frame_signaled = 0;
         vp->using_fallback = 1;
         vp->load_done = 1;
@@ -917,6 +980,7 @@ static void do_update_texture(VitaVideoPlayer *vp) {
                     LOGI("[VIDEO] First decoded SceAvPlayer frame! id=%d src=%dx%d -> out=%dx%d ts=%llu",
                          vp->id, sw, sh, vp->out_w, vp->out_h, (unsigned long long)vinfo.timeStamp);
                 }
+                rgba_lock();
                 if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0) {
                     convert_nv12_to_rgba(vinfo.pData, sw, sh, vp->rgba_buf, vp->out_w, vp->out_h);
                     vp->last_frame_ts = vinfo.timeStamp;
@@ -924,6 +988,7 @@ static void do_update_texture(VitaVideoPlayer *vp) {
                     vp->frames_decoded++;
                     vp->pos_ms = (uint32_t)vinfo.timeStamp;
                 }
+                rgba_unlock();
             }
         } else {
             uint64_t now = sceKernelGetProcessTimeWide();
@@ -953,6 +1018,7 @@ static void do_update_texture(VitaVideoPlayer *vp) {
         check_fallback_cutscene_end(vp);
     }
 
+    rgba_lock();
     if (vp->frame_dirty && vp->gl_tex_id != 0 && vp->rgba_buf) {
         egl_shim_upload_video_rgba(vp->gl_tex_id, vp->out_w, vp->out_h, vp->rgba_buf);
         vp->frame_dirty = 0;
@@ -962,6 +1028,7 @@ static void do_update_texture(VitaVideoPlayer *vp) {
                  upload_cnt, vp->gl_tex_id, vp->out_w, vp->out_h, vp->frames_decoded, vp->using_fallback);
         }
     }
+    rgba_unlock();
 }
 
 // ---------------------------------------------------------------------------
@@ -988,11 +1055,13 @@ static void video_render_event_cb(int event_id) {
             break;
         case 4: // UnLoad
             stop_avplayer(vp);
+            release_rgba_buf(vp);
             vp->status = VIDEO_STATE_NOT_READY;
             vp->load_done = 0;
             break;
         case 5: // Destroy
             stop_avplayer(vp);
+            release_rgba_buf(vp);
             vp->status = VIDEO_STATE_NOT_READY;
             vp->load_done = 0;
             vp->in_use = 0;
@@ -1221,6 +1290,7 @@ void video_vita_unload(jobject obj) {
     if (!vp) return;
     LOGI("[VIDEO] UnLoad(id=%d)", vp->id);
     stop_avplayer(vp);
+    release_rgba_buf(vp);
     vp->status = VIDEO_STATE_NOT_READY;
     vp->load_done = 0;
 }
@@ -1230,6 +1300,7 @@ void video_vita_destroy(jobject obj) {
     if (!vp) return;
     LOGI("[VIDEO] Destroy(id=%d)", vp->id);
     stop_avplayer(vp);
+    release_rgba_buf(vp);
     vp->status = VIDEO_STATE_NOT_READY;
     vp->load_done = 0;
     vp->in_use = 0;

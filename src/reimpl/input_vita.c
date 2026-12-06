@@ -253,12 +253,26 @@ void input_vita_poll_and_inject(jobject unity_player) {
         if (chord_now && !chord_prev) {
             egl_shim_toggle_perf_hud();
         }
+        uint32_t menu_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START;
+        int menu_now  = (pad.buttons & menu_chord) == menu_chord;
+        int menu_prev = (g_prev_buttons & menu_chord) == menu_chord;
+        if (menu_now && !menu_prev) {
+            egl_shim_menu_toggle();
+            g_prev_buttons = pad.buttons;
+            return;
+        }
+        if (egl_shim_menu_is_open()) {
+            uint32_t newly_pressed = pad.buttons & ~g_prev_buttons;
+            egl_shim_menu_handle_input(newly_pressed);
+            g_prev_buttons = pad.buttons;
+            return;
+        }
         uint32_t changed = pad.buttons ^ g_prev_buttons;
         for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); i++) {
             if (changed & kmap[i].vita_bit) {
                 int pressed = (pad.buttons & kmap[i].vita_bit) != 0;
-                // Don't trigger Pause when user presses SELECT while holding L+R to toggle FPS HUD
-                if (kmap[i].vita_bit == SCE_CTRL_SELECT && pressed &&
+                // Don't trigger Pause when user presses SELECT/START while holding L+R
+                if ((kmap[i].vita_bit == SCE_CTRL_SELECT || kmap[i].vita_bit == SCE_CTRL_START) && pressed &&
                     (pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) == (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) {
                     continue;
                 }

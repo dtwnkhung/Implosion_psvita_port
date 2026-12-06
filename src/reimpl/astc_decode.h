@@ -31,6 +31,11 @@ int astc_decode_and_downscale(
 // (safe in-place when (const void *)rgb565 == (const void *)rgba).
 void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, int w, int h);
 
+// Packs RGBA8888 (w and h must be multiples of 4) into linear BC1/DXT1 (is_dxt5 == 0,
+// 8 B/block) or BC3/DXT5 (is_dxt5 != 0, 16 B/block) for SGX543 hardware decompression.
+// Mathematically safe in-place when dst_dxt == rgba.
+void astc_pack_rgba_to_dxt(const uint8_t *rgba, uint8_t *dst_dxt, int w, int h, int is_dxt5);
+
 #ifdef __cplusplus
 }
 #endif

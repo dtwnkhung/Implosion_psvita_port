@@ -45,9 +45,10 @@ void vita_overlay_set_viewport(int w, int h);
 void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, const char *detail_line,
                                    const VitaOverlaySavedState *saved);
 
-// Sleek bottom-center shader compilation progress toast (draws on top of current FBO 0 + swaps)
+// Sleek bottom-center shader compilation progress toast (draws on top of current FBO 0; optional swap)
 void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_t misses,
-                                     uint32_t last_ms, const VitaOverlaySavedState *saved);
+                                     uint32_t last_ms, int do_swap,
+                                     const VitaOverlaySavedState *saved);
 
 // Sleek bottom-center animated loading indicator during black asset/scene transitions (L5)
 void vita_overlay_draw_loading_banner(uint32_t anim_step, uint32_t tex_cnt, uint32_t obb_mb,
@@ -61,6 +62,19 @@ void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
 
 // Clear bottom-center warning when an OBB split asset is incomplete in a mirror OBB (does NOT swap itself)
 void vita_overlay_draw_obb_error_banner(const char *asset_name, const VitaOverlaySavedState *saved);
+
+// In-game PS Vita config & unlock menu (opened with L+R+START; drawn right before vglSwapBuffers)
+typedef struct {
+    int selected;
+    int unlock_full_version;
+    int unlock_all_progress;
+    int unlock_all_skills_stats;
+    int show_fps;
+    int fps_cap;
+    int saved_flash;
+} VitaConfigMenuState;
+
+void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverlaySavedState *saved);
 
 #ifdef __cplusplus
 }

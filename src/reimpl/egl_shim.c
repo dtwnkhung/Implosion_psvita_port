@@ -1,10 +1,13 @@
 #include "reimpl/egl_shim.h"
+#include "loader/unlock_hooks.h"
 #include "reimpl/astc_decode.h"
 #include "reimpl/bionic_io.h"
+#include "reimpl/dynlib.h"
 #include "reimpl/glsl3_to_100.h"
 #include "reimpl/video_vita.h"
 #include "reimpl/vita_overlay.h"
 #include "reimpl/logger.h"
+#include "reimpl/hang_diag.h"
 #include "reimpl/test_harness.h"
 
 #include <malloc.h>
@@ -12,8 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <psp2/ctrl.h>
 #include <psp2/io/fcntl.h>
+#include <psp2/io/devctl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -31,8 +37,47 @@ static volatile int g_show_perf_hud   = 0;
 static int          g_cfg_fps_cap     = 0;   // 0 = unlocked/60 vsync, 30 = 30fps cap
 static GLsizei      g_cfg_max_tex_dim    = 512; // 256..1024 (2D UI/HUD single-level textures)
 static GLsizei      g_cfg_max_3d_tex_dim = 512; // 128..512 (3D mipmapped textures, matches M9 sharpness)
+static int g_cfg_rebase_state_cache = 0;
+static int g_cfg_obb_readahead = 0;
+static int g_cfg_obb_verify = 0;
+static int g_cfg_tex_cache_wide = 0;
+static int g_cfg_thread_affinity = 1;
+static int g_cfg_dxt_compress = 1;
+static int g_cfg_gl_state_filter = 1;
+static int g_cfg_shader_opt_unsafe = 1;
+static int g_cfg_draw_timers = 0;
+static int g_has_4th_core = 0;
+static SceUID g_main_thread_id = -1;
+static uint32_t g_gl_st_inited = 0;
+static uint32_t g_gl_tex2d_inited_mask = 0;
+static uint32_t g_gl_texcube_inited_mask = 0;
+static uint32_t g_gl_state_skipped = 0;
+
+static inline void gl_state_cache_invalidate(void) {
+    g_gl_st_inited = 0;
+    g_gl_tex2d_inited_mask = 0;
+    g_gl_texcube_inited_mask = 0;
+}
+static int g_cfg_scene_trace = 1;
+static int g_cfg_pool_telemetry = 1;
+static int g_cfg_ring_safe_overflow = 1;
+static int g_cfg_cache_trim_kb = 512;
+static int g_cfg_vgl_ram_mb = 56;
+static int g_cfg_vgl_param_mb = 8;
+static int g_cfg_vgl_cdram_mb = 88;
+static int g_cfg_scratch_trim = 1;
+static int g_cfg_vgl_diagnostics = 1;
+static int g_cfg_hang_log_s = 20, g_cfg_hang_dump_s = 60;
+static int g_cfg_threads_telemetry = 1;
+void vgl_diagnostics_enable(int enabled);
+void vgl_diagnostics_window(unsigned *gc, unsigned *fail);
+static volatile unsigned g_completed_swaps = 0;
+int egl_shim_scene_trace_ready(void) { return g_cfg_scene_trace && __atomic_load_n(&g_completed_swaps, __ATOMIC_RELAXED) != 0; }
 static int          g_cfg_video_en    = 1;
 static int          g_cfg_render_scale = 100; // 100 = 960x544 (native Vita), 75 = 720x408, 67 = 640x368
+static int          g_cfg_unlock_full_version = 0; // 1 = offline Full Version (3 IAPManager* hooks)
+static int          g_cfg_unlock_all_progress = 0; // 1 = unlock all chapters/stages/modes/Warmechs (12 hooks)
+static int          g_cfg_unlock_all_skills_stats = 0; // 1 = max Warmech Lv30 stats, 9999999 Credits & unlock all ARK skills/chips in shop
 static int          g_disp_w          = 960;
 static int          g_disp_h          = 544;
 
@@ -59,7 +104,7 @@ static void load_runtime_config(void) {
     apply_render_scale_dims(g_cfg_render_scale);
     SceUID fd = sceIoOpen(DATA_PATH "config.ini", SCE_O_RDONLY, 0);
     if (fd < 0) return;
-    char buf[1024];
+    char buf[2048];
     int n = sceIoRead(fd, buf, sizeof(buf) - 1);
     sceIoClose(fd);
     if (n <= 0) return;
@@ -81,24 +126,89 @@ static void load_runtime_config(void) {
                     if (v >= 256 && v <= 1024) g_cfg_max_tex_dim = (GLsizei)v;
                 } else if (strncmp(line, "max_3d_tex_dim", 14) == 0) {
                     if (v >= 128 && v <= 512) g_cfg_max_3d_tex_dim = (GLsizei)v;
-                } else if (strncmp(line, "video_enabled", 13) == 0) g_cfg_video_en = (v != 0);
+                } else if (strcmp(line, "rebase_state_cache") == 0) g_cfg_rebase_state_cache = (v != 0);
+                else if (strcmp(line, "obb_readahead") == 0) g_cfg_obb_readahead = (v != 0);
+                else if (strcmp(line, "obb_verify") == 0) g_cfg_obb_verify = (v != 0);
+                else if (strcmp(line, "tex_cache_wide") == 0) g_cfg_tex_cache_wide = (v != 0);
+                else if (strcmp(line, "thread_affinity") == 0) g_cfg_thread_affinity = (v != 0);
+                else if (strcmp(line, "dxt_compress") == 0) g_cfg_dxt_compress = (v != 0);
+                else if (strcmp(line, "gl_state_filter") == 0) g_cfg_gl_state_filter = (v != 0);
+                else if (strcmp(line, "shader_opt_unsafe") == 0) g_cfg_shader_opt_unsafe = (v != 0);
+                else if (strcmp(line, "draw_timers") == 0) g_cfg_draw_timers = (v != 0);
+                else if (strcmp(line, "scene_trace") == 0) g_cfg_scene_trace = (v != 0);
+                else if (strcmp(line, "pool_telemetry") == 0) g_cfg_pool_telemetry = (v != 0);
+                else if (strcmp(line, "ring_safe_overflow") == 0) g_cfg_ring_safe_overflow = (v != 0);
+                else if (strcmp(line, "threads_telemetry") == 0) g_cfg_threads_telemetry = (v != 0);
+                else if (strcmp(line, "hang_log_s") == 0) g_cfg_hang_log_s = v < 0 ? 0 : (v > 3600 ? 3600 : v);
+                else if (strcmp(line, "hang_dump_s") == 0) g_cfg_hang_dump_s = v < 0 ? 0 : (v > 3600 ? 3600 : v);
+                else if (strcmp(line, "vgl_diagnostics") == 0) g_cfg_vgl_diagnostics = (v != 0);
+                else if (strcmp(line, "vgl_ram_mb") == 0) g_cfg_vgl_ram_mb = v < 36 ? 36 : (v > 64 ? 64 : v);
+                else if (strcmp(line, "vgl_param_mb") == 0) g_cfg_vgl_param_mb = v < 6 ? 6 : (v > 16 ? 16 : v);
+                else if (strcmp(line, "vgl_cdram_mb") == 0) g_cfg_vgl_cdram_mb = v < 64 ? 64 : (v > 96 ? 96 : v);
+                else if (strcmp(line, "scratch_trim") == 0) g_cfg_scratch_trim = (v != 0);
+                else if (strcmp(line, "cache_trim_kb") == 0) g_cfg_cache_trim_kb = v < 0 ? 0 : (v > 4096 ? 4096 : v);
+                else if (strncmp(line, "video_enabled", 13) == 0) g_cfg_video_en = (v != 0);
                 else if (strncmp(line, "render_scale", 12) == 0) {
                     if (v >= 50 && v <= 100) req_scale = v;
-                }
+                } else if (strncmp(line, "unlock_full_version", 19) == 0) g_cfg_unlock_full_version = (v != 0);
+                else if (strncmp(line, "unlock_all_progress", 19) == 0) g_cfg_unlock_all_progress = (v != 0);
+                else if (strncmp(line, "unlock_all_skills_stats", 23) == 0) g_cfg_unlock_all_skills_stats = (v != 0);
             }
         }
         line = nl;
     }
     apply_render_scale_dims(req_scale);
-    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d)",
+    LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d) unlock_full_version=%d unlock_all_progress=%d unlock_all_skills_stats=%d",
          g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, (int)g_cfg_max_3d_tex_dim, g_cfg_video_en,
-         g_cfg_render_scale, req_scale, g_disp_w, g_disp_h);
+         g_cfg_render_scale, req_scale, g_disp_w, g_disp_h,
+         g_cfg_unlock_full_version, g_cfg_unlock_all_progress, g_cfg_unlock_all_skills_stats);
+}
+
+int egl_shim_obb_readahead(void) { return g_cfg_obb_readahead; }
+int egl_shim_obb_verify(void) { return g_cfg_obb_verify; }
+int egl_shim_thread_affinity(void) { return g_cfg_thread_affinity; }
+int egl_shim_has_4th_core(void) { return g_has_4th_core; }
+
+int egl_shim_worker_cpu_mask(void) {
+    if (!g_cfg_thread_affinity) return 0;
+    // Keep Unity job workers & background pthreads off Core 0 (reserved exclusively for main game thread).
+    if (g_has_4th_core) return SCE_KERNEL_CPU_MASK_USER_2 | SCE_KERNEL_CPU_MASK_SYSTEM;
+    return SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2;
+}
+
+int egl_shim_audio_cpu_mask(void) {
+    if (!g_cfg_thread_affinity) return 0;
+    if (g_has_4th_core) return SCE_KERNEL_CPU_MASK_SYSTEM;
+    return SCE_KERNEL_CPU_MASK_USER_2;
+}
+
+static void probe_4th_core_once(void) {
+    static int probed = 0;
+    if (probed) return;
+    probed = 1;
+    SceUID self = sceKernelGetThreadId();
+    int before = sceKernelGetThreadCpuAffinityMask(self);
+    int rc = sceKernelChangeThreadCpuAffinityMask(self, SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_SYSTEM);
+    int after = sceKernelGetThreadCpuAffinityMask(self);
+    if (before > 0) sceKernelChangeThreadCpuAffinityMask(self, before);
+    g_has_4th_core = (rc >= 0 && after > 0 && (after & SCE_KERNEL_CPU_MASK_SYSTEM) != 0) ? 1 : 0;
+    LOGI("[CPU] capunlocker_4th_core=%d (probe_rc=0x%x before=0x%x after=0x%x)",
+         g_has_4th_core, (unsigned)rc, (unsigned)before, (unsigned)after);
+}
+
+void egl_shim_pin_main_thread(int main_tid) {
+    g_main_thread_id = (SceUID)main_tid;
+    if (!g_cfg_thread_affinity || main_tid <= 0) return;
+    int rc = sceKernelChangeThreadCpuAffinityMask((SceUID)main_tid, SCE_KERNEL_CPU_MASK_USER_0);
+    LOGI("[AFFINITY] tid=0x%x role=MAIN mask=0x%x rc=0x%x",
+         (unsigned)main_tid, SCE_KERNEL_CPU_MASK_USER_0, (unsigned)rc);
 }
 
 void egl_shim_toggle_perf_hud(void) {
     g_show_perf_hud = !g_show_perf_hud;
     LOGI("[PERF] On-screen FPS HUD %s (L+R+SELECT)", g_show_perf_hud ? "ENABLED" : "DISABLED");
 }
+static int g_is_vita3k = 0;
 
 int egl_shim_video_enabled(void) {
     return g_cfg_video_en;
@@ -110,6 +220,123 @@ int egl_shim_get_display_width(void) {
 
 int egl_shim_get_display_height(void) {
     return g_disp_h;
+}
+
+int egl_shim_unlock_full_version(void) {
+    return g_cfg_unlock_full_version;
+}
+
+int egl_shim_unlock_all_progress(void) {
+    return g_cfg_unlock_all_progress;
+}
+
+int egl_shim_unlock_all_skills_stats(void) {
+    return g_cfg_unlock_all_skills_stats;
+}
+
+static volatile int g_menu_open = 0;
+static volatile int g_menu_selected = 0;
+static volatile uint64_t g_menu_saved_until_us = 0;
+
+static void save_runtime_config(void) {
+    mkdir("ux0:data", 0777);
+    mkdir("ux0:data/implosion", 0777);
+    char buf[1536];
+    int n = snprintf(buf, sizeof(buf),
+                     "# Implosion: Never Lose Hope PS Vita runtime config (ux0:data/implosion/config.ini)\n"
+                     "show_fps=%d\n"
+                     "render_scale=%d\n"
+                     "fps_cap=%d\n"
+                     "max_tex_dim=%d\n"
+                     "max_3d_tex_dim=%d\n"
+                     "video_enabled=%d\n"
+                     "unlock_full_version=%d\n"
+                     "unlock_all_progress=%d\n"
+                     "unlock_all_skills_stats=%d\n"
+                     "rebase_state_cache=%d\nobb_readahead=%d\nthread_affinity=%d\nobb_verify=%d\ntex_cache_wide=%d\ndxt_compress=%d\ngl_state_filter=%d\nshader_opt_unsafe=%d\ndraw_timers=%d\nscene_trace=%d\npool_telemetry=%d\nring_safe_overflow=%d\ncache_trim_kb=%d\nvgl_ram_mb=%d\nvgl_param_mb=%d\nvgl_cdram_mb=%d\nscratch_trim=%d\nvgl_diagnostics=%d\nhang_log_s=%d\nhang_dump_s=%d\nthreads_telemetry=%d\n",
+                     g_show_perf_hud ? 1 : 0,
+                     g_cfg_render_scale,
+                     g_cfg_fps_cap,
+                     (int)g_cfg_max_tex_dim,
+                     (int)g_cfg_max_3d_tex_dim,
+                     g_cfg_video_en ? 1 : 0,
+                     g_cfg_unlock_full_version ? 1 : 0,
+                     g_cfg_unlock_all_progress ? 1 : 0,
+                     g_cfg_unlock_all_skills_stats ? 1 : 0,
+                     g_cfg_rebase_state_cache, g_cfg_obb_readahead, g_cfg_thread_affinity, g_cfg_obb_verify, g_cfg_tex_cache_wide, g_cfg_dxt_compress, g_cfg_gl_state_filter, g_cfg_shader_opt_unsafe, g_cfg_draw_timers, g_cfg_scene_trace, g_cfg_pool_telemetry, g_cfg_ring_safe_overflow, g_cfg_cache_trim_kb, g_cfg_vgl_ram_mb, g_cfg_vgl_param_mb, g_cfg_vgl_cdram_mb, g_cfg_scratch_trim, g_cfg_vgl_diagnostics, g_cfg_hang_log_s, g_cfg_hang_dump_s, g_cfg_threads_telemetry);
+    if (n <= 0 || n >= (int)sizeof(buf)) return;
+    SceUID fd = sceIoOpen(DATA_PATH "config.ini", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+    if (fd >= 0) {
+        sceIoWrite(fd, buf, (SceSize)n);
+        sceIoClose(fd);
+        g_menu_saved_until_us = sceKernelGetProcessTimeWide() + 2500000ULL;
+        LOGI("[CFG] Saved config.ini (full_ver=%d all_prog=%d skills_stats=%d show_fps=%d fps_cap=%d)",
+             g_cfg_unlock_full_version, g_cfg_unlock_all_progress, g_cfg_unlock_all_skills_stats,
+             g_show_perf_hud, g_cfg_fps_cap);
+    } else {
+        LOGW("[CFG] Failed to write %sconfig.ini (rc=0x%08x)", DATA_PATH, (unsigned)fd);
+    }
+}
+
+int egl_shim_menu_is_open(void) {
+    return g_menu_open;
+}
+
+void egl_shim_menu_toggle(void) {
+    g_menu_open = !g_menu_open;
+    LOGI("[MENU] In-game PS Vita config menu %s (L+R+START)", g_menu_open ? "OPENED" : "CLOSED");
+}
+
+void egl_shim_menu_handle_input(uint32_t newly_pressed) {
+    if (!g_menu_open || !newly_pressed) return;
+    if (newly_pressed & SCE_CTRL_CIRCLE) {
+        g_menu_open = 0;
+        LOGI("[MENU] In-game PS Vita config menu CLOSED (CIRCLE)");
+        return;
+    }
+    if (newly_pressed & SCE_CTRL_UP) {
+        int s = g_menu_selected - 1;
+        if (s < 0) s = 4;
+        g_menu_selected = s;
+        return;
+    }
+    if (newly_pressed & SCE_CTRL_DOWN) {
+        int s = g_menu_selected + 1;
+        if (s > 4) s = 0;
+        g_menu_selected = s;
+        return;
+    }
+    if (newly_pressed & (SCE_CTRL_CROSS | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) {
+        int unlock_changed = 0;
+        switch (g_menu_selected) {
+            case 0:
+                g_cfg_unlock_full_version = !g_cfg_unlock_full_version;
+                unlock_changed = 1;
+                break;
+            case 1:
+                g_cfg_unlock_all_progress = !g_cfg_unlock_all_progress;
+                unlock_changed = 1;
+                break;
+            case 2:
+                g_cfg_unlock_all_skills_stats = !g_cfg_unlock_all_skills_stats;
+                unlock_changed = 1;
+                break;
+            case 3:
+                g_show_perf_hud = !g_show_perf_hud;
+                break;
+            case 4:
+                g_cfg_fps_cap = (g_cfg_fps_cap == 30) ? 0 : 30;
+                break;
+            default:
+                break;
+        }
+        if (unlock_changed) {
+            il2cpp_unlock_hooks_update(g_cfg_unlock_full_version,
+                                       g_cfg_unlock_all_progress,
+                                       g_cfg_unlock_all_skills_stats);
+        }
+        save_runtime_config();
+    }
 }
 
 static GLsizei g_st_vp_w, g_st_vp_h, g_st_sc_w, g_st_sc_h;
@@ -124,32 +351,79 @@ void egl_shim_ensure_vgl_init(void) {
     mkdir("ux0:data", 0777);
     mkdir("ux0:data/implosion", 0777);
     mkdir("ux0:data/implosion/shader_cache", 0777);
+    mkdir("ux0:data/implosion/shader_cache/v5", 0777);
+    mkdir("ux0:data/implosion/shader_cache/v5/v", 0777);
+    mkdir("ux0:data/implosion/shader_cache/v5/f", 0777);
     mkdir("ux0:data/implosion/tex_cache", 0777);
-    mkdir("ux0:data/implosion/tex_cache/v4", 0777);
+    mkdir("ux0:data/implosion/tex_cache/v5", 0777);
+    mkdir("ux0:data/implosion/tex_cache/v5wide", 0777);
+    mkdir("ux0:data/implosion/tex_cache/v6", 0777);
     astc_decode_init();
     load_runtime_config();
+    probe_4th_core_once();
+    egl_shim_pin_main_thread((int)sceKernelGetThreadId());
+    vgl_diagnostics_enable(g_cfg_vgl_diagnostics);
+    diag_start(g_cfg_hang_log_s, g_cfg_hang_dump_s);
+    LOGI("[CFG] opt thread_affinity=%d dxt_compress=%d gl_state_filter=%d shader_opt_unsafe=%d draw_timers=%d rebase_state_cache=%d obb_readahead=%d",
+         g_cfg_thread_affinity, g_cfg_dxt_compress, g_cfg_gl_state_filter, g_cfg_shader_opt_unsafe, g_cfg_draw_timers, g_cfg_rebase_state_cache, g_cfg_obb_readahead);
     g_st_vp_w = g_disp_w;
     g_st_vp_h = g_disp_h;
     g_st_sc_w = g_disp_w;
     g_st_sc_h = g_disp_h;
-    LOGI("Initializing vitaGL (%dx%d scale=%d%%, ram=36MB, cdram=80MB, phycont=16MB, circular=8MB, SINGLE_THREADED_GC, NO_DEBUG, shader_cache enabled)...",
-         g_disp_w, g_disp_h, g_cfg_render_scale);
+    SceKernelFreeMemorySizeInfo pool_before = {0}, pool_after = {0};
+    pool_before.size = sizeof(pool_before);
+    int pool_query = sceKernelGetFreeMemorySize(&pool_before);
+    // Run 12: startup 130 MiB LPDDR -> gameplay 29 MiB with 36 MiB RAM pool;
+    // startup 112 MiB CDRAM -> 16 MiB free with 80 MiB CDRAM pool + 16 MiB default param buffer.
+    // Reserve observed 101 MiB LPDDR consumption + 14 MiB OS/video, and >= 16 MiB OS CDRAM for SceAvPlayer.
+    unsigned extra_mb = (unsigned)(g_cfg_vgl_ram_mb - 36);
+    int granted_mb = 36;
+    if (pool_query >= 0 && pool_before.size_user >= (101u + 14u + extra_mb) * 1024u * 1024u)
+        granted_mb = g_cfg_vgl_ram_mb;
+    int param_mb = g_cfg_vgl_param_mb;
+    int granted_cdram_mb = 80;
+    if (g_cfg_vgl_cdram_mb <= 80) {
+        granted_cdram_mb = g_cfg_vgl_cdram_mb;
+    } else if (pool_query >= 0 &&
+               pool_before.size_cdram >= (unsigned)(g_cfg_vgl_cdram_mb + param_mb + 16) * 1024u * 1024u) {
+        granted_cdram_mb = g_cfg_vgl_cdram_mb;
+    }
+    LOGI("[VGL-POOL] ram_req=%dMB ram_granted=%dMB cdram_req=%dMB cdram_granted=%dMB param=%dMB free_before_lpddr=%uKB free_before_cdram=%uKB query=%d",
+         g_cfg_vgl_ram_mb, granted_mb, g_cfg_vgl_cdram_mb, granted_cdram_mb, param_mb,
+         (unsigned)(pool_before.size_user / 1024), (unsigned)(pool_before.size_cdram / 1024), pool_query);
     vglSetSemanticBindingMode(VGL_MODE_POSTPONED);
     vglSetShaderCachePath("ux0:data/implosion/shader_cache");
+    if (g_cfg_shader_opt_unsafe) {
+        vglSetupRuntimeShaderCompiler(SHARK_OPT_UNSAFE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+    vglSetParamBufferSize((uint32_t)param_mb * 1024u * 1024u);
     vglSetCircularPoolSize(8 * 1024 * 1024);
     vglInitWithCustomSizes(
         0x100000,           // legacy pool 1 MB (GLES3 shaders only)
         g_disp_w, g_disp_h,
-        36 * 1024 * 1024,   // RAM pool (+16 MB from 47 MB free OS LPDDR to prevent L3 GC exhaustion at boss)
-        80 * 1024 * 1024,   // CDRAM pool (+16 MB from 32 MB free OS CDRAM; leaves ~16 MB for OS + SceAvPlayer)
+        granted_mb * 1024 * 1024,       // RAM pool
+        granted_cdram_mb * 1024 * 1024, // CDRAM pool (reclaims param-buffer savings while keeping >=16 MB OS CDRAM for SceAvPlayer)
         16 * 1024 * 1024,   // phycont pool
         0,
         SCE_GXM_MULTISAMPLE_NONE
     );
+    pool_after.size = sizeof(pool_after);
+    int after_query = sceKernelGetFreeMemorySize(&pool_after);
+    LOGI("[VGL-POOL] ram_granted=%dMB cdram_granted=%dMB param=%dMB free_after_lpddr=%uKB free_after_cdram=%uKB query=%d",
+         granted_mb, granted_cdram_mb, param_mb,
+         (unsigned)(pool_after.size_user / 1024), (unsigned)(pool_after.size_cdram / 1024), after_query);
     // Recompress non-native compressed formats (e.g. ETC1 with SAFE_ETC1=1) to hardware DXT1/DXT5
     // (same 4bpp/8bpp VRAM footprint on real Vita SGX543 and supported by Vita3K Metal)
     glHint(GL_TEXTURE_COMPRESSION_HINT, GL_NICEST);
     LOGI("vitaGL initialized: renderer=\"%s\" (%dx%d)", (const char *)glGetString(GL_RENDERER), g_disp_w, g_disp_h);
+    {
+        uint32_t vram_free_mb = (uint32_t)(vglMemFree(VGL_MEM_VRAM) / (1024u * 1024u));
+        // Real PS Vita has 128 MB total CDRAM (free VRAM is always <= 112 MB); Vita3K reports >= 230 MB.
+        if (vram_free_mb > 140u) {
+            g_is_vita3k = 1;
+            LOGI("[VGL-ENV] Vita3K detected (vram_free=%uMB); enabling VKTextureCache staging-ring flush guard", vram_free_mb);
+        }
+    }
     vita_overlay_set_viewport(g_disp_w, g_disp_h);
     vita_overlay_init();
     vita_overlay_draw_boot_screen(0.04f, "INITIALIZING GRAPHICS", "VITAGL + SHADER CACHE", NULL);
@@ -364,6 +638,8 @@ static uint64_t g_shader_link_total_us = 0;
 static uint64_t g_last_shader_ovl_us = 0;
 static uint32_t g_draw_cnt       = 0;
 static uint32_t g_swap_cnt       = 0;
+static uint32_t g_last_frame_draws = 0;
+static int      g_load_ui_active   = 0;
 
 // Shadowed Unity GL state for 100% non-destructive overlay rendering
 static GLuint  g_st_program    = 0;
@@ -495,6 +771,10 @@ static void gl_shim_DeleteProgram(GLuint prog) {
         }
     }
     g_pending_attrib_cnt = write_pos;
+    if (g_st_program == prog) {
+        g_st_program = 0;
+        g_gl_st_inited &= ~(1u << 2);
+    }
     glDeleteProgram(prog);
 }
 
@@ -681,6 +961,7 @@ static void on_obb_io_activity(uint64_t now_us) {
 }
 
 static void gl_shim_LinkProgram(GLuint program) {
+    diag_op(2, (unsigned)(program), (unsigned)(0));
     uint32_t idx = ++g_prog_link_cnt;
     // Replay all recorded glBindAttribLocation bindings for this program before linking
     for (int i = 0; i < g_pending_attrib_cnt; i++) {
@@ -701,7 +982,7 @@ static void gl_shim_LinkProgram(GLuint program) {
     __atomic_add_fetch(&g_lp_shd_cnt, 1u, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_lp_shd_us, dt_us, __ATOMIC_RELAXED);
     loadprof_tick(t1, "shd", 0);
-    int is_miss = (dt_us >= 25000ULL) ? 1 : 0; // >=25ms indicates fresh SceShaccCg compile vs GXP cache hit
+    int is_miss = (dt_us >= 80000ULL) ? 1 : 0; // >=80ms separates fresh SceShaccCg compile (400-1600ms on Vita) from SD-card GXP cache hit (5-20ms)
     if (is_miss) g_shader_cache_misses++; else g_shader_cache_hits++;
 
     GLint ok = 0;
@@ -724,7 +1005,7 @@ static void gl_shim_LinkProgram(GLuint program) {
         }
     }
 
-    // Update visible loading/shader progress overlay on the GL thread
+    // Update visible loading/shader progress overlay ONLY on boot or loading transitions (never interrupt active 3D gameplay)
     uint64_t now = sceKernelGetProcessTimeWide();
     if (g_swap_cnt == 0) {
         if (is_miss || idx <= 4 || (now - g_last_shader_ovl_us) >= 150000ULL) {
@@ -737,11 +1018,12 @@ static void gl_shim_LinkProgram(GLuint program) {
             vita_overlay_draw_boot_screen(p, "COMPILING SHADERS", detail, &st);
             g_last_shader_ovl_us = now;
         }
-    } else if (is_miss && (now - g_last_shader_ovl_us) >= 200000ULL) {
+    } else if ((g_load_ui_active || g_last_frame_draws < 20u) && is_miss &&
+               (now - g_last_shader_ovl_us) >= 250000ULL) {
         VitaOverlaySavedState st;
         capture_overlay_state(&st);
         vita_overlay_draw_shader_banner(idx, g_shader_cache_hits, g_shader_cache_misses,
-                                        (uint32_t)(dt_us / 1000ULL), &st);
+                                        (uint32_t)(dt_us / 1000ULL), 1, &st);
         g_last_shader_ovl_us = now;
     }
 }
@@ -765,6 +1047,7 @@ static GLboolean g_attrib_norm[MAX_TRACKED_ATTRIBS];
 static GLsizei g_attrib_stride[MAX_TRACKED_ATTRIBS];
 static GLsizei g_attrib_eff_stride[MAX_TRACKED_ATTRIBS];
 static uintptr_t g_attrib_off[MAX_TRACKED_ATTRIBS];
+static uintptr_t g_attrib_rebased_off[MAX_TRACKED_ATTRIBS];
 static uint32_t g_rebased_draws = 0;
 static uint32_t g_rebase_cache_hits = 0;
 static uint32_t g_rebase_cache_misses = 0;
@@ -802,6 +1085,42 @@ static EboGenRec    g_ebo_gen[EBO_GEN_SLOTS];
 static EboRebaseRec g_rebase_cache[REBASE_CACHE_SLOTS];
 static uint32_t     g_rebase_lru_tick  = 0;
 static uint32_t     g_rebase_ebo_bytes = 0;
+
+// Bounded diagnostic history: collisions are reported as new keys, never as facts.
+#define REBASE_HISTORY_SLOTS 2048
+typedef struct { GLuint ebo; uintptr_t off; GLsizei count; uint32_t gen; uint8_t reason; } RebaseHistory;
+typedef struct { GLuint ebo; uintptr_t off; GLsizei count; uint32_t misses; } RebaseOffender;
+static RebaseHistory g_rebase_history[REBASE_HISTORY_SLOTS];
+static RebaseOffender g_rebase_offenders[16];
+static uint32_t g_rebase_reasons[5]; // new, eviction, generation, streaming, cached without GPU EBO
+static uint32_t rebase_history_index(GLuint ebo, uintptr_t off, GLsizei count) {
+    return (ebo * 2654435761u ^ (uint32_t)(off * 40503u) ^ (uint32_t)count * 2246822519u) & (REBASE_HISTORY_SLOTS - 1u);
+}
+static void rebase_history_remember(const EboRebaseRec *e, uint8_t reason) {
+    RebaseHistory *h = &g_rebase_history[rebase_history_index(e->ebo, e->offset, e->count)];
+    h->ebo = e->ebo; h->off = e->offset; h->count = e->count; h->gen = e->gen; h->reason = reason;
+}
+static void rebase_record_miss(GLuint ebo, uintptr_t off, GLsizei count, uint32_t gen, int streaming, int no_gpu) {
+    RebaseHistory *h = &g_rebase_history[rebase_history_index(ebo, off, count)];
+    unsigned reason = 0;
+    if (streaming) reason = 3;
+    else if (no_gpu) reason = 4;
+    else if (h->ebo == ebo && h->off == off && h->count == count) {
+        if (h->gen != gen || h->reason == 2) reason = 2;
+        else if (h->reason == 1) reason = 1;
+    }
+    g_rebase_reasons[reason]++;
+    // Space-saving heavy-hitter estimate, bounded regardless of draw count.
+    int slot = 0;
+    for (int i = 0; i < 16; i++) {
+        RebaseOffender *o = &g_rebase_offenders[i];
+        if (o->misses && o->ebo == ebo && o->off == off && o->count == count) { o->misses++; return; }
+        if (o->misses < g_rebase_offenders[slot].misses) slot = i;
+    }
+    RebaseOffender *o = &g_rebase_offenders[slot];
+    o->ebo = ebo; o->off = off; o->count = count; o->misses++;
+}
+
 
 static EboGenRec *ebo_find_or_add(GLuint ebo) {
     if (!ebo || ebo == EBO_TOMBSTONE) return NULL;
@@ -875,6 +1194,7 @@ static void ebo_invalidate(GLuint ebo, int is_delete, GLenum usage_hint, int onl
     if (!had_cached) return;
     for (int i = 0; i < REBASE_CACHE_SLOTS; i++) {
         if (g_rebase_cache[i].valid && g_rebase_cache[i].ebo == ebo) {
+            rebase_history_remember(&g_rebase_cache[i], 2);
             if (g_rebase_cache[i].rebased_ebo) {
                 glDeleteBuffers(1, &g_rebase_cache[i].rebased_ebo);
                 if (g_rebase_ebo_bytes >= g_rebase_cache[i].bytes) {
@@ -898,16 +1218,41 @@ static GLuint get_copy_buf(GLenum target) {
     return (target == GL_COPY_READ_BUFFER_ES3) ? g_bound_copy_read_buf : g_bound_copy_write_buf;
 }
 
+static void ebo_gen_rehash_if_needed(unsigned tombstones) {
+    if (tombstones < (EBO_GEN_SLOTS / 4u)) return;
+    EboGenRec *tmp = (EboGenRec *)malloc(sizeof(g_ebo_gen));
+    if (!tmp) return;
+    memcpy(tmp, g_ebo_gen, sizeof(g_ebo_gen));
+    memset(g_ebo_gen, 0, sizeof(g_ebo_gen));
+    unsigned kept = 0;
+    for (int i = 0; i < EBO_GEN_SLOTS; i++) {
+        GLuint ebo = tmp[i].ebo;
+        if (!ebo || ebo == EBO_TOMBSTONE) continue;
+        uint32_t h = (ebo * 2654435761u) & (EBO_GEN_SLOTS - 1u);
+        for (int p = 0; p < EBO_GEN_SLOTS; p++) {
+            uint32_t idx = (h + (uint32_t)p) & (EBO_GEN_SLOTS - 1u);
+            if (g_ebo_gen[idx].ebo == 0) {
+                g_ebo_gen[idx] = tmp[i];
+                kept++;
+                break;
+            }
+        }
+    }
+    free(tmp);
+    LOGI("[REBASE] Rehashed g_ebo_gen: cleared %u tombstones (kept %u live EBOs)", tombstones, kept);
+}
+
 // Per-buffer monotonic ring-write tracker for gl_shim_MapBufferRange (L3/L4):
 // Unity appends dynamic UI/particle/batch data monotonically into 256 KB ring VBO/EBOs.
 // Only orphan when the ring wraps (offset == 0 or offset < max_end), using INVALIDATE_BUFFER_BIT
 // at offset == 0 to skip vitaGL's full-buffer vgl_memcpy and cut vgl_ram churn by >10x.
-#define BUF_RING_SLOTS 128
+#define BUF_RING_SLOTS 512
 typedef struct {
     GLuint   buf;
     GLintptr max_end;
 } BufRingRec;
 static BufRingRec g_buf_ring[BUF_RING_SLOTS];
+static uint32_t   g_buf_ring_overflows = 0;
 
 // M8 P6: Live GPU VRAM tracker (buffers + textures by category) for exact per-scene diagnostics
 #define VRAM_BUF_SLOTS 2048
@@ -958,18 +1303,20 @@ static void vram_buf_del(GLuint buf) {
 static BufRingRec *buf_ring_find_or_add(GLuint buf) {
     if (!buf) return NULL;
     uint32_t h = (buf * 2654435761u) & (BUF_RING_SLOTS - 1u);
+    int free_idx = -1;
     for (int p = 0; p < 16; p++) {
         uint32_t idx = (h + (uint32_t)p) & (BUF_RING_SLOTS - 1u);
         if (g_buf_ring[idx].buf == buf) return &g_buf_ring[idx];
-        if (g_buf_ring[idx].buf == 0) {
-            g_buf_ring[idx].buf = buf;
-            g_buf_ring[idx].max_end = 0;
-            return &g_buf_ring[idx];
-        }
+        if (!g_buf_ring[idx].buf && free_idx < 0) free_idx = (int)idx;
     }
-    g_buf_ring[h].buf = buf;
-    g_buf_ring[h].max_end = 0;
-    return &g_buf_ring[h];
+    if (free_idx < 0) {
+        g_buf_ring_overflows++;
+        if (g_cfg_ring_safe_overflow) return NULL;
+    }
+    uint32_t slot = free_idx >= 0 ? (uint32_t)free_idx : h;
+    g_buf_ring[slot].buf = buf;
+    g_buf_ring[slot].max_end = 0;
+    return &g_buf_ring[slot];
 }
 
 static void buf_ring_reset(GLuint buf) {
@@ -981,7 +1328,19 @@ static void buf_ring_reset(GLuint buf) {
             g_buf_ring[idx].max_end = 0;
             return;
         }
-        if (g_buf_ring[idx].buf == 0) return;
+    }
+}
+
+static void buf_ring_delete(GLuint buf) {
+    if (!buf) return;
+    uint32_t h = (buf * 2654435761u) & (BUF_RING_SLOTS - 1u);
+    for (int p = 0; p < 16; p++) {
+        uint32_t idx = (h + (uint32_t)p) & (BUF_RING_SLOTS - 1u);
+        if (g_buf_ring[idx].buf == buf) {
+            g_buf_ring[idx].buf = 0;
+            g_buf_ring[idx].max_end = 0;
+            return;
+        }
     }
 }
 
@@ -989,7 +1348,7 @@ static void gl_shim_DeleteBuffers(GLsizei n, const GLuint *bufs) {
     if (bufs) {
         for (GLsizei i = 0; i < n; i++) {
             ebo_invalidate(bufs[i], 1, 0, 0);
-            buf_ring_reset(bufs[i]);
+            buf_ring_delete(bufs[i]);
             vram_buf_del(bufs[i]);
             if (bufs[i] == g_bound_array_buf) g_bound_array_buf = 0;
             if (bufs[i] == g_bound_ebo) g_bound_ebo = 0;
@@ -1025,6 +1384,7 @@ static void gl_shim_BindBuffer(GLenum target, GLuint buf) {
 }
 
 static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) {
+    diag_op(3, (unsigned)(target), (unsigned)(size));
     if (g_swap_cnt == 60 && data && size >= 96 && size <= 1024) {
         static int d60 = 0;
         if (++d60 <= 2) {
@@ -1063,6 +1423,7 @@ static void gl_shim_BufferData(GLenum target, GLsizeiptr size, const void *data,
 }
 
 static void gl_shim_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) {
+    diag_op(3,(unsigned)(target),(unsigned)(size));
     if (is_copy_buf_target(target)) {
         GLuint cb = get_copy_buf(target);
         ebo_invalidate(cb, 0, 0, 1);
@@ -1076,6 +1437,7 @@ static void gl_shim_BufferSubData(GLenum target, GLintptr offset, GLsizeiptr siz
 }
 
 static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+    diag_op(4, (unsigned)(target), (unsigned)(length));
     GLuint active_buf = 0;
     if (is_copy_buf_target(target)) active_buf = get_copy_buf(target);
     else if (target == GL_ARRAY_BUFFER) active_buf = g_bound_array_buf;
@@ -1118,6 +1480,7 @@ static void *gl_shim_MapBufferRange(GLenum target, GLintptr offset, GLsizeiptr l
 }
 
 static void *gl_shim_MapBuffer(GLenum target, GLbitfield access) {
+    diag_op(4,(unsigned)(target),(unsigned)(access));
     GLenum real_target = is_copy_buf_target(target) ? GL_ARRAY_BUFFER : target;
     if (access != 0x88B8 /* GL_READ_ONLY */) {
         if (is_copy_buf_target(target)) ebo_invalidate(get_copy_buf(target), 0, 0, 1);
@@ -1221,6 +1584,7 @@ static uint8_t  g_tex_is_rgb565[MAX_TRACKED_TEX];
 static uint8_t  g_tex_no_mips[MAX_TRACKED_TEX];
 static uint8_t  g_tex_is_depth_dummy[MAX_TRACKED_TEX];
 static uint8_t  g_tex_is_astc[MAX_TRACKED_TEX];
+static uint8_t  g_tex_vita3k_dirty[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_w[MAX_TRACKED_TEX];
 static uint16_t g_tex_orig_h[MAX_TRACKED_TEX];
 // M8 P6: per-texture VRAM accounting
@@ -1290,7 +1654,10 @@ static void vram_tex_set(GLuint tex, uint8_t kind, GLsizei w, GLsizei h, uint8_t
     g_tex_ifmt[tex] = (uint16_t)(ifmt & 0xFFFFu);
     if (kind < TEXK_MAX) {
         g_vram_kind_bytes[kind] += bytes;
-        if (kind != TEXK_NONE) g_vram_kind_cnt[kind]++;
+        if (kind != TEXK_NONE) {
+            g_vram_kind_cnt[kind]++;
+            if (g_is_vita3k) g_tex_vita3k_dirty[tex] = 1;
+        }
     }
 }
 
@@ -1336,7 +1703,37 @@ static void vram_log_breakdown(const char *tag, uint32_t vgl_vram_mb, uint32_t v
         }
         LOGI("%s", line);
     }
+    // Log top 4 largest live GPU buffers to attribute buf VRAM growth (e.g. L04S03 22 MB)
+    GLuint top_bid[4] = {0};
+    uint32_t top_bsz[4] = {0};
+    unsigned live_bufs = 0;
+    for (int i = 0; i < VRAM_BUF_SLOTS; i++) {
+        if (!g_vram_bufs[i].buf) continue;
+        live_bufs++;
+        uint32_t b = g_vram_bufs[i].bytes;
+        if (b < 64u * 1024u) continue;
+        for (int j = 0; j < 4; j++) {
+            if (b > top_bsz[j]) {
+                for (int s = 3; s > j; s--) { top_bsz[s] = top_bsz[s - 1]; top_bid[s] = top_bid[s - 1]; }
+                top_bsz[j] = b; top_bid[j] = g_vram_bufs[i].buf;
+                break;
+            }
+        }
+    }
+    if (top_bid[0]) {
+        LOGI("[BUF-TOP] live=%u total=%uKB ring_ovf=%u top=b%u(%uKB),b%u(%uKB),b%u(%uKB),b%u(%uKB)",
+             live_bufs, (unsigned)(g_vram_buf_bytes / 1024ULL), g_buf_ring_overflows,
+             top_bid[0], top_bsz[0] / 1024u, top_bid[1], top_bsz[1] / 1024u,
+             top_bid[2], top_bsz[2] / 1024u, top_bid[3], top_bsz[3] / 1024u);
+    }
 }
+#ifdef IMPL_TEST_HARNESS
+void egl_shim_log_vram_snap(const char *tag) {
+    uint32_t vram_mb = (uint32_t)(vglMemFree(VGL_MEM_VRAM) / (1024u * 1024u));
+    uint32_t ram_mb  = (uint32_t)(vglMemFree(VGL_MEM_RAM)  / (1024u * 1024u));
+    vram_log_breakdown(tag, vram_mb, ram_mb);
+}
+#endif
 static uint32_t g_active_tex_unit = 0;
 static GLuint   g_bound_tex_2d_units[MAX_TEX_UNITS];
 #define g_bound_tex_2d (g_bound_tex_2d_units[g_active_tex_unit])
@@ -1344,6 +1741,27 @@ static uint32_t g_tex_downscaled_cnt = 0;
 static uint64_t g_tex_bytes_saved = 0;
 static uint32_t g_comp_tex_cnt = 0;
 static uint64_t g_comp_tex_bytes = 0;
+static uint32_t g_vita3k_new_tex_in_scene = 0;
+
+static inline void vita3k_guard_scene_textures(void) {
+    if (__builtin_expect(!g_is_vita3k, 1)) return;
+    for (int u = 0; u < 8; u++) {
+        GLuint t = g_bound_tex_2d_units[u];
+        if (t > 0 && t < MAX_TRACKED_TEX && g_tex_vita3k_dirty[t]) {
+            g_tex_vita3k_dirty[t] = 0;
+            g_vita3k_new_tex_in_scene++;
+        }
+    }
+    GLuint c = g_bound_tex_cube_units[0];
+    if (c > 0 && c < MAX_TRACKED_TEX && g_tex_vita3k_dirty[c]) {
+        g_tex_vita3k_dirty[c] = 0;
+        g_vita3k_new_tex_in_scene++;
+    }
+    if (g_vita3k_new_tex_in_scene >= 4u) {
+        glFinish();
+        g_vita3k_new_tex_in_scene = 0;
+    }
+}
 
 // L5/P3 loading overlay state (detects blocking OBB/texture loads & scene transitions even over UI/title bg)
 static SceUID   g_gl_thread_id        = -1;
@@ -1355,7 +1773,6 @@ static uint32_t g_prev_frame_tex_u    = 0;
 static uint32_t g_load_tex_uploads    = 0;
 static uint32_t g_load_anim_step      = 0;
 static uint32_t g_empty_frames        = 0;
-static int      g_load_ui_active      = 0;
 static int      g_in_load_ovl         = 0;
 
 static void capture_overlay_state(VitaOverlaySavedState *out);
@@ -1366,7 +1783,8 @@ static void maybe_draw_blocking_load_overlay(int count_tex) {
     if (!g_unity_gl_started || g_swap_cnt < 2) return;
     if (g_gl_thread_id < 0 || sceKernelGetThreadId() != g_gl_thread_id) return;
     uint64_t now = sceKernelGetProcessTimeWide();
-    if (g_prev_swap_us == 0 || now <= g_prev_swap_us || (now - g_prev_swap_us) < 150000ULL) return;
+    uint64_t min_stall_us = (!g_load_ui_active && g_last_frame_draws >= 20u) ? 1200000ULL : 150000ULL;
+    if (g_prev_swap_us == 0 || now <= g_prev_swap_us || (now - g_prev_swap_us) < min_stall_us) return;
     if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) < 150000ULL) return;
     g_in_load_ovl = 1;
     g_last_load_ovl_us = now;
@@ -1943,6 +2361,7 @@ static int is_rgb565_target_ifmt(GLenum f, GLsizei levels, GLsizei w, GLsizei h)
 }
 
 static void gl_shim_TexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint border, GLenum fmt, GLenum type, const void *data) {
+    diag_op(5, (unsigned)(w), (unsigned)(h));
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
     if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
     // vitaGL does not support GL_DEPTH_ATTACHMENT textures; avoid wasting 4 MB on shadowmap depth textures (P6)
@@ -2186,7 +2605,8 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
     GLsizei dim_cap = (levels > 1) ? g_cfg_max_3d_tex_dim : MAX_TEX_DIM_CAP;
     int shift = (target == GL_TEXTURE_2D && is_downscalable_color_ifmt(internalformat) &&
                  !(width == g_disp_w && height == g_disp_h) &&
-                 !(width == 960 && height == 544))
+                 !(width == 960 && height == 544) &&
+                 !(levels == 1 && width == 840 && height == 476))
                 ? tex_compute_downscale_shift(width, height, dim_cap) : 0;
     if (shift > 0) {
         GLsizei nw = width >> shift; if (nw < 1) nw = 1;
@@ -2246,12 +2666,12 @@ static void gl_shim_TexStorage2D(GLenum target, GLsizei levels, GLenum internalf
 
 #define TEX_CACHE_MAGIC 0x58455456u // "VTEX"
 #define TEX_CACHE_DIR   "ux0:data/implosion/tex_cache/v5"
-#define TEX_CACHE_MAX_FILES 256u
+#define TEX_CACHE_MAX_FILES 1024u
 
 typedef struct {
     uint32_t magic;
     uint32_t version;
-    uint32_t fmt_kind; // 1 = RGB565, 2 = RGBA8888
+    uint32_t fmt_kind; // 1 = RGB565, 2 = RGBA8888, 3 = DXT1 (BC1), 4 = DXT5 (BC3)
     uint32_t data_sz;
     uint16_t w;
     uint16_t h;
@@ -2354,33 +2774,57 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
 
     __atomic_add_fetch(&g_lp_astc_cnt, 1u, __ATOMIC_RELAXED);
 
-    // Only disk-cache heavy >=1024x1024 CPU-downscaled mip-0 decodes; smaller/MIPSK ASTC decodes faster in RAM than SD read.
-    // Use 4x4 Bayer-dithered RGB565 (2 B/px) ONLY for opaque 3D mipmapped assets (levels > 1 && !has_alpha)
-    // Compress opaque large 3D world textures > 128px to RGB565 (neutral-safe Bayer)
-    // to fit Vita CDRAM; keep <=128px FX/LUTs, UI/HUD, and alpha textures RGBA8.
+    // Only disk-cache heavy >=1024x1024 CPU-downscaled mip-0 decodes in v5; when DXT1/DXT5
+    // hardware compression is enabled (v6), compress POT ASTC textures >= 64x64 into native
+    // SGX543 BC1 (4 bpp) / BC3 (8 bpp) — 4x-8x smaller VRAM & 4x-8x faster cache reads.
     int is_3d_tex = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_mip_levels[g_bound_tex_2d] > 1);
     int allow_565 = is_3d_tex && (nw > 128 || nh > 128);
-    int use_cache = (target == GL_TEXTURE_2D) && (dec_shift > 0) && ((uint64_t)width * (uint64_t)height >= 1024ULL * 1024ULL);
+    int allow_dxt = g_cfg_dxt_compress && (target == GL_TEXTURE_2D) &&
+                    nw >= 64 && nh >= 64 && nw <= 2048 && nh <= 2048 &&
+                    ((nw & (nw - 1)) == 0) && ((nh & (nh - 1)) == 0);
+    int legacy_cache = (target == GL_TEXTURE_2D) && (dec_shift > 0) && ((uint64_t)width * (uint64_t)height >= 1024ULL * 1024ULL);
+    int wide_cache = g_cfg_tex_cache_wide && !legacy_cache && target == GL_TEXTURE_2D &&
+                     (uint64_t)width * (uint64_t)height >= 512ULL * 512ULL;
+    int dxt_cache = allow_dxt && ((uint64_t)nw * (uint64_t)nh >= 256ULL * 256ULL);
+    int use_cache = dxt_cache || legacy_cache || wide_cache;
     uint64_t h0 = 0, h1 = 0;
     char cpath[128];
     int cache_hit = 0;
     int use_565 = 0;
+    int dxt_mode = 0; // 0 = uncompressed, 1 = DXT1 (BC1), 2 = DXT5 (BC3)
     size_t payload_sz = 0;
 
     if (use_cache) {
         astc_hash_key(internalformat, width, height, nw, nh, imageSize, (const uint8_t *)data, &h0, &h1);
-        snprintf(cpath, sizeof(cpath), TEX_CACHE_DIR "/%016llx.vtex", (unsigned long long)h0);
+        if (dxt_cache) {
+            h0 ^= 0x510e527fade682d1ULL;
+            h1 ^= 0x9b05688c2b3e6c1fULL;
+            snprintf(cpath, sizeof(cpath), "ux0:data/implosion/tex_cache/v6/%016llx.vtex",
+                     (unsigned long long)h0);
+        } else {
+            if (wide_cache) {
+                h0 ^= allow_565 ? 0x6a09e667f3bcc909ULL : 0xbb67ae8584caa73bULL;
+                h1 ^= allow_565 ? 0x3c6ef372fe94f82bULL : 0xa54ff53a5f1d36f1ULL;
+            }
+            snprintf(cpath, sizeof(cpath), "ux0:data/implosion/tex_cache/%s/%016llx.vtex",
+                     wide_cache ? "v5wide" : "v5", (unsigned long long)h0);
+        }
         SceUID fd = sceIoOpen(cpath, SCE_O_RDONLY, 0);
         if (fd >= 0) {
-            TexCacheHdr hdr;
+            TexCacheHdr hdr = {0};
             int hr = sceIoRead(fd, &hdr, sizeof(hdr));
-            int fmt_ok = (hdr.fmt_kind == 2u) || (hdr.fmt_kind == 1u && allow_565);
+            uint32_t exp_ver = dxt_cache ? 6u : 5u;
+            int fmt_ok = dxt_cache
+                ? (hdr.fmt_kind == 3u || hdr.fmt_kind == 4u)
+                : ((hdr.fmt_kind == 2u) || (hdr.fmt_kind == 1u && allow_565));
             if (hr == (int)sizeof(hdr) &&
-                hdr.magic == TEX_CACHE_MAGIC && hdr.version == 5u &&
+                hdr.magic == TEX_CACHE_MAGIC && hdr.version == exp_ver &&
                 hdr.w == (uint16_t)nw && hdr.h == (uint16_t)nh &&
                 hdr.h0 == h0 && hdr.h1 == h1 && fmt_ok) {
-                uint32_t bpp_c = (hdr.fmt_kind == 1u) ? 2u : 4u;
-                uint32_t exp_sz = (uint32_t)nw * (uint32_t)nh * bpp_c;
+                uint32_t exp_sz = 0;
+                if (hdr.fmt_kind == 3u)      exp_sz = ((uint32_t)nw / 4u) * ((uint32_t)nh / 4u) * 8u;
+                else if (hdr.fmt_kind == 4u) exp_sz = ((uint32_t)nw / 4u) * ((uint32_t)nh / 4u) * 16u;
+                else                         exp_sz = (uint32_t)nw * (uint32_t)nh * ((hdr.fmt_kind == 1u) ? 2u : 4u);
                 if (hdr.data_sz == exp_sz) {
                     size_t got = 0;
                     while (got < exp_sz) {
@@ -2390,7 +2834,9 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                     }
                     if (got == exp_sz) {
                         cache_hit = 1;
-                        use_565 = (hdr.fmt_kind == 1u) ? 1 : 0;
+                        if (hdr.fmt_kind == 3u) dxt_mode = 1;
+                        else if (hdr.fmt_kind == 4u) dxt_mode = 2;
+                        else use_565 = (hdr.fmt_kind == 1u) ? 1 : 0;
                         payload_sz = exp_sz;
                         __atomic_add_fetch(&g_lp_astc_hits, 1u, __ATOMIC_RELAXED);
                     }
@@ -2411,8 +2857,17 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
         }
         nw = out_nw;
         nh = out_nh;
+        allow_dxt = g_cfg_dxt_compress && (target == GL_TEXTURE_2D) &&
+                    nw >= 64 && nh >= 64 && nw <= 2048 && nh <= 2048 &&
+                    ((nw & (nw - 1)) == 0) && ((nh & (nh - 1)) == 0);
         allow_565 = is_3d_tex && (nw > 128 || nh > 128);
-        if (allow_565 && !has_alpha) {
+        if (allow_dxt) {
+            int is_dxt5 = has_alpha ? 1 : 0;
+            astc_pack_rgba_to_dxt(scratch, scratch, nw, nh, is_dxt5);
+            dxt_mode = is_dxt5 ? 2 : 1;
+            use_565 = 0;
+            payload_sz = ((size_t)nw / 4u) * ((size_t)nh / 4u) * (is_dxt5 ? 16u : 8u);
+        } else if (allow_565 && !has_alpha) {
             astc_pack_rgba_to_rgb565(scratch, (uint16_t *)scratch, nw, nh);
             use_565 = 1;
             payload_sz = (size_t)nw * (size_t)nh * 2u;
@@ -2424,7 +2879,12 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
         __atomic_add_fetch(&g_lp_tex_ds_cnt, 1u, __ATOMIC_RELAXED);
         if (t_cpu1 > t_cpu0) __atomic_add_fetch(&g_lp_tex_ds_cpu_us, (t_cpu1 - t_cpu0), __ATOMIC_RELAXED);
 
-        if (use_cache && g_tex_cache_writes < TEX_CACHE_MAX_FILES) {
+        int write_cache = use_cache && (!dxt_cache || dxt_mode != 0);
+        SceIoDevInfo devinfo;
+        int space_ok = write_cache && sceIoDevctl("ux0:", 0x3001, NULL, 0, &devinfo, sizeof(devinfo)) >= 0 &&
+                       devinfo.free_size >= (SceOff)(payload_sz + 32u * 1024u * 1024u);
+        if (write_cache && !space_ok) LOGW("[TEX-CACHE] write skipped: free-space query failed or reserve too low size=%u", (unsigned)payload_sz);
+        if (write_cache && space_ok && g_tex_cache_writes < TEX_CACHE_MAX_FILES && payload_sz <= 4u * 1024u * 1024u) {
             char tpath[140];
             snprintf(tpath, sizeof(tpath), "%s.tmp", cpath);
             SceUID wfd = sceIoOpen(tpath, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
@@ -2432,8 +2892,8 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                 TexCacheHdr hdr;
                 memset(&hdr, 0, sizeof(hdr));
                 hdr.magic    = TEX_CACHE_MAGIC;
-                hdr.version  = 5u;
-                hdr.fmt_kind = use_565 ? 1u : 2u;
+                hdr.version  = dxt_mode ? 6u : 5u;
+                hdr.fmt_kind = (dxt_mode == 1) ? 3u : ((dxt_mode == 2) ? 4u : (use_565 ? 1u : 2u));
                 hdr.data_sz  = (uint32_t)payload_sz;
                 hdr.w        = (uint16_t)nw;
                 hdr.h        = (uint16_t)nh;
@@ -2452,15 +2912,20 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                 if (wh == (int)sizeof(hdr) && wrote == payload_sz) {
                     sceIoRemove(cpath);
                     if (sceIoRename(tpath, cpath) >= 0) g_tex_cache_writes++;
-                    else sceIoRemove(tpath);
+                    else { LOGW("[TEX-CACHE] rename failed %s", cpath); sceIoRemove(tpath); }
                 } else {
+                    LOGW("[TEX-CACHE] short write %s wanted=%u got=%u header=%d", cpath, (unsigned)payload_sz, (unsigned)wrote, wh);
                     sceIoRemove(tpath);
                 }
-            }
+            } else LOGW("[TEX-CACHE] open failed %s rc=0x%x", tpath, (unsigned)wfd);
         }
     }
 
-    if (use_565) {
+    if (dxt_mode == 1) {
+        glCompressedTexImage2D(target, 0, GL_COMPRESSED_RGB_S3TC_DXT1_EXT, nw, nh, 0, (GLsizei)payload_sz, scratch);
+    } else if (dxt_mode == 2) {
+        glCompressedTexImage2D(target, 0, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, nw, nh, 0, (GLsizei)payload_sz, scratch);
+    } else if (use_565) {
         glTexImage2D(target, 0, GL_RGB, nw, nh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, scratch);
     } else {
         glTexImage2D(target, 0, GL_RGBA, nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, scratch);
@@ -2473,15 +2938,21 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             }
         }
-        uint32_t bpp = use_565 ? 2u : 4u;
         uint32_t orig_w = (g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_orig_w[g_bound_tex_2d]) ? g_tex_orig_w[g_bound_tex_2d] : (uint32_t)width;
         uint32_t orig_h = (g_bound_tex_2d < MAX_TRACKED_TEX && g_tex_orig_h[g_bound_tex_2d]) ? g_tex_orig_h[g_bound_tex_2d] : (uint32_t)height;
         uint64_t rgba_orig = (uint64_t)orig_w * (uint64_t)orig_h * 4ULL;
-        uint64_t new_b     = (uint64_t)nw * (uint64_t)nh * (uint64_t)bpp;
+        uint64_t new_b     = (dxt_mode != 0) ? (uint64_t)payload_sz : ((uint64_t)nw * (uint64_t)nh * (uint64_t)(use_565 ? 2u : 4u));
         if (rgba_orig > new_b) g_tex_bytes_saved += (rgba_orig - new_b);
         if (dec_shift > 0 || used_mip_skip) g_tex_downscaled_cnt++;
-        vram_tex_set(g_bound_tex_2d, (dec_shift > 0 || used_mip_skip) ? TEXK_DS : TEXK_2D,
-                     nw, nh, 1, internalformat, vram_est_tex_bytes(nw, nh, bpp, 0, 0));
+        if (dxt_mode != 0) {
+            vram_tex_set(g_bound_tex_2d, TEXK_COMP, nw, nh, 1,
+                         dxt_mode == 1 ? GL_COMPRESSED_RGB_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+                         (uint32_t)payload_sz);
+        } else {
+            uint32_t bpp = use_565 ? 2u : 4u;
+            vram_tex_set(g_bound_tex_2d, (dec_shift > 0 || used_mip_skip) ? TEXK_DS : TEXK_2D,
+                         nw, nh, 1, internalformat, vram_est_tex_bytes(nw, nh, bpp, 0, 0));
+        }
     }
 
     if (used_mip_skip) {
@@ -2492,16 +2963,18 @@ static void upload_astc_texture(GLenum target, GLint level, GLenum internalforma
     if (t_tex1 > t_tex0) __atomic_add_fetch(&g_lp_tex_total_us, (t_tex1 - t_tex0), __ATOMIC_RELAXED);
 
     if (++g_astc_upload_logs <= 20u) {
+        const char *fmt_str = (dxt_mode == 1) ? "DXT1" : ((dxt_mode == 2) ? "DXT5" : (use_565 ? "RGB565" : "RGBA8"));
         LOGI("[ASTC-TEX] #%u tex=%u fmt=0x%x(%dx%d) %dx%d(lvl=%d)->%dx%d %s dt=%.1fms (%s%s)",
              g_astc_upload_logs, g_bound_tex_2d, (unsigned)internalformat, bw, bh,
              (int)width, (int)height, (int)level, (int)nw, (int)nh,
-             use_565 ? "RGB565" : "RGBA8", (double)(t_tex1 - t_tex0) / 1000.0,
+             fmt_str, (double)(t_tex1 - t_tex0) / 1000.0,
              cache_hit ? "CACHE-HIT" : "DECODE", used_mip_skip ? "+MIPSK" : "");
     }
     loadprof_tick(t_tex1, cache_hit ? "astc_hit" : "astc", 0);
 }
 
 static void gl_shim_CompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
+    diag_op(5,(unsigned)(width),(unsigned)(height));
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
     int bw = 0, bh = 0, is_srgb = 0;
     if (astc_get_format_info(internalformat, &bw, &bh, &is_srgb)) {
@@ -2546,12 +3019,14 @@ static void gl_shim_CompressedTexImage2D(GLenum target, GLint level, GLenum inte
 }
 
 static void gl_shim_CompressedTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLsizei sz, const void *data) {
+    diag_op(6,(unsigned)(w),(unsigned)(h));
     if (xo == 0 && yo == 0 && data && sz > 0) {
         gl_shim_CompressedTexImage2D(target, level, fmt, w, h, 0, sz, data);
     }
 }
 
 static void gl_shim_TexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum type, const void *data) {
+    diag_op(6, (unsigned)(w), (unsigned)(h));
     uint64_t t_tex0 = sceKernelGetProcessTimeWide();
     if (level == 0 && data) maybe_draw_blocking_load_overlay(1);
     int is_2d_tracked = (target == GL_TEXTURE_2D && g_bound_tex_2d < MAX_TRACKED_TEX);
@@ -2764,19 +3239,40 @@ static GLenum gl_shim_CheckFramebufferStatus(GLenum target) {
 }
 static void gl_shim_Viewport(GLint x, GLint y, GLsizei w, GLsizei h) {
     if (g_draw_cnt < 5) LOGI("[GL] glViewport(%d, %d, %d, %d)", (int)x, (int)y, (int)w, (int)h);
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 0)) &&
+        g_st_vp_x == x && g_st_vp_y == y && g_st_vp_w == w && g_st_vp_h == h) {
+        g_gl_state_skipped++;
+        return;
+    }
     g_st_vp_x = x; g_st_vp_y = y; g_st_vp_w = w; g_st_vp_h = h;
+    g_gl_st_inited |= (1u << 0);
     glViewport(x, y, w, h);
 }
 static void gl_shim_Scissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 1)) &&
+        g_st_sc_x == x && g_st_sc_y == y && g_st_sc_w == w && g_st_sc_h == h) {
+        g_gl_state_skipped++;
+        return;
+    }
     g_st_sc_x = x; g_st_sc_y = y; g_st_sc_w = w; g_st_sc_h = h;
+    g_gl_st_inited |= (1u << 1);
     glScissor(x, y, w, h);
 }
 static void gl_shim_UseProgram(GLuint prog) {
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 2)) && g_st_program == prog) {
+        g_gl_state_skipped++;
+        return;
+    }
     g_st_program = prog;
+    g_gl_st_inited |= (1u << 2);
     glUseProgram(prog);
 }
 static void gl_shim_BindFramebuffer(GLenum target, GLuint fb) {
     if (target == GL_FRAMEBUFFER || target == 0x8CA9 /* GL_DRAW_FRAMEBUFFER */) {
+        if (g_is_vita3k && g_st_draw_fbo != fb && g_vita3k_new_tex_in_scene > 0u) {
+            glFinish();
+            g_vita3k_new_tex_in_scene = 0;
+        }
         g_st_draw_fbo = fb;
     }
     glBindFramebuffer(target, fb);
@@ -2822,47 +3318,93 @@ static void gl_shim_PixelStorei(GLenum pname, GLint param) {
 
 static void gl_shim_Enable(GLenum cap) {
     if (is_unsupported_vgl_cap(cap)) return;
+    uint32_t bit = 0; uint8_t *slot = NULL;
     switch (cap) {
-        case GL_SCISSOR_TEST: g_st_scissor_en = 1; break;
-        case GL_DEPTH_TEST:   g_st_depth_en   = 1; break;
-        case GL_CULL_FACE:    g_st_cull_en    = 1; break;
-        case GL_BLEND:        g_st_blend_en   = 1; break;
-        case GL_STENCIL_TEST: g_st_stencil_en = 1; break;
+        case GL_SCISSOR_TEST: bit = (1u << 7);  slot = &g_st_scissor_en; break;
+        case GL_DEPTH_TEST:   bit = (1u << 8);  slot = &g_st_depth_en;   break;
+        case GL_CULL_FACE:    bit = (1u << 9);  slot = &g_st_cull_en;    break;
+        case GL_BLEND:        bit = (1u << 10); slot = &g_st_blend_en;   break;
+        case GL_STENCIL_TEST: bit = (1u << 11); slot = &g_st_stencil_en; break;
         default: break;
+    }
+    if (slot) {
+        if (g_cfg_gl_state_filter && (g_gl_st_inited & bit) && *slot == 1) {
+            g_gl_state_skipped++;
+            return;
+        }
+        *slot = 1;
+        g_gl_st_inited |= bit;
     }
     glEnable(cap);
 }
 static void gl_shim_Disable(GLenum cap) {
     if (is_unsupported_vgl_cap(cap)) return;
+    uint32_t bit = 0; uint8_t *slot = NULL;
     switch (cap) {
-        case GL_SCISSOR_TEST: g_st_scissor_en = 0; break;
-        case GL_DEPTH_TEST:   g_st_depth_en   = 0; break;
-        case GL_CULL_FACE:    g_st_cull_en    = 0; break;
-        case GL_BLEND:        g_st_blend_en   = 0; break;
-        case GL_STENCIL_TEST: g_st_stencil_en = 0; break;
+        case GL_SCISSOR_TEST: bit = (1u << 7);  slot = &g_st_scissor_en; break;
+        case GL_DEPTH_TEST:   bit = (1u << 8);  slot = &g_st_depth_en;   break;
+        case GL_CULL_FACE:    bit = (1u << 9);  slot = &g_st_cull_en;    break;
+        case GL_BLEND:        bit = (1u << 10); slot = &g_st_blend_en;   break;
+        case GL_STENCIL_TEST: bit = (1u << 11); slot = &g_st_stencil_en; break;
         default: break;
+    }
+    if (slot) {
+        if (g_cfg_gl_state_filter && (g_gl_st_inited & bit) && *slot == 0) {
+            g_gl_state_skipped++;
+            return;
+        }
+        *slot = 0;
+        g_gl_st_inited |= bit;
     }
     glDisable(cap);
 }
 static void gl_shim_DepthMask(GLboolean flag) {
-    g_st_depth_mask = flag ? 1 : 0;
+    uint8_t v = flag ? 1 : 0;
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 3)) && g_st_depth_mask == v) {
+        g_gl_state_skipped++;
+        return;
+    }
+    g_st_depth_mask = v;
+    g_gl_st_inited |= (1u << 3);
     glDepthMask(flag);
 }
 static void gl_shim_ColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
-    g_st_color_mask[0] = r ? 1 : 0;
-    g_st_color_mask[1] = g ? 1 : 0;
-    g_st_color_mask[2] = b ? 1 : 0;
-    g_st_color_mask[3] = a ? 1 : 0;
+    uint8_t vr = r ? 1 : 0, vg = g ? 1 : 0, vb = b ? 1 : 0, va = a ? 1 : 0;
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 4)) &&
+        g_st_color_mask[0] == vr && g_st_color_mask[1] == vg &&
+        g_st_color_mask[2] == vb && g_st_color_mask[3] == va) {
+        g_gl_state_skipped++;
+        return;
+    }
+    g_st_color_mask[0] = vr;
+    g_st_color_mask[1] = vg;
+    g_st_color_mask[2] = vb;
+    g_st_color_mask[3] = va;
+    g_gl_st_inited |= (1u << 4);
     glColorMask(r, g, b, a);
 }
 static void gl_shim_BlendFunc(GLenum sfactor, GLenum dfactor) {
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 5)) &&
+        g_st_blend_src_rgb == sfactor && g_st_blend_dst_rgb == dfactor &&
+        g_st_blend_src_a == sfactor && g_st_blend_dst_a == dfactor) {
+        g_gl_state_skipped++;
+        return;
+    }
     g_st_blend_src_rgb = g_st_blend_src_a = sfactor;
     g_st_blend_dst_rgb = g_st_blend_dst_a = dfactor;
+    g_gl_st_inited |= (1u << 5);
     glBlendFunc(sfactor, dfactor);
 }
 static void gl_shim_BlendFuncSeparate(GLenum srgb, GLenum drgb, GLenum sa, GLenum da) {
+    if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 5)) &&
+        g_st_blend_src_rgb == srgb && g_st_blend_dst_rgb == drgb &&
+        g_st_blend_src_a == sa && g_st_blend_dst_a == da) {
+        g_gl_state_skipped++;
+        return;
+    }
     g_st_blend_src_rgb = srgb; g_st_blend_dst_rgb = drgb;
     g_st_blend_src_a   = sa;   g_st_blend_dst_a   = da;
+    g_gl_st_inited |= (1u << 5);
     glBlendFuncSeparate(srgb, drgb, sa, da);
 }
 
@@ -2870,6 +3412,7 @@ static void flush_rebased_attribs(void);
 
 static void capture_overlay_state(VitaOverlaySavedState *out) {
     flush_rebased_attribs();
+    gl_state_cache_invalidate();
     out->program = g_st_program;
     out->draw_fbo = g_st_draw_fbo;
     out->vp_x = g_st_vp_x; out->vp_y = g_st_vp_y; out->vp_w = g_st_vp_w; out->vp_h = g_st_vp_h;
@@ -2918,7 +3461,13 @@ static void gl_shim_Uniform1i(GLint loc, GLint v0) {
 }
 static void gl_shim_ActiveTexture(GLenum tex) {
     if (tex >= GL_TEXTURE0 && tex < GL_TEXTURE0 + MAX_TEX_UNITS) {
-        g_active_tex_unit = (uint32_t)(tex - GL_TEXTURE0);
+        uint32_t u = (uint32_t)(tex - GL_TEXTURE0);
+        if (g_cfg_gl_state_filter && (g_gl_st_inited & (1u << 6)) && g_active_tex_unit == u) {
+            g_gl_state_skipped++;
+            return;
+        }
+        g_active_tex_unit = u;
+        g_gl_st_inited |= (1u << 6);
     }
     glActiveTexture(tex);
 }
@@ -2957,10 +3506,21 @@ static void gl_shim_BindTexture(GLenum target, GLuint tex) {
     if (target == 0x806F /* GL_TEXTURE_3D */ || target == 0x8C1A /* GL_TEXTURE_2D_ARRAY */) {
         return;
     }
+    uint32_t ubit = (g_active_tex_unit < 32u) ? (1u << g_active_tex_unit) : 0u;
     if (target == GL_TEXTURE_2D) {
+        if (g_cfg_gl_state_filter && (g_gl_tex2d_inited_mask & ubit) && g_bound_tex_2d == tex) {
+            g_gl_state_skipped++;
+            return;
+        }
         g_bound_tex_2d = tex;
+        g_gl_tex2d_inited_mask |= ubit;
     } else if (target == GL_TEXTURE_CUBE_MAP) {
+        if (g_cfg_gl_state_filter && (g_gl_texcube_inited_mask & ubit) && g_bound_tex_cube == tex) {
+            g_gl_state_skipped++;
+            return;
+        }
         g_bound_tex_cube = tex;
+        g_gl_texcube_inited_mask |= ubit;
     }
     glBindTexture(target, tex);
 }
@@ -2982,8 +3542,14 @@ static void gl_shim_DeleteTextures(GLsizei n, const GLuint *textures) {
                 vram_tex_set(textures[i], TEXK_NONE, 0, 0, 0, 0, 0);
             }
             for (int u = 0; u < MAX_TEX_UNITS; u++) {
-                if (g_bound_tex_2d_units[u] == textures[i]) g_bound_tex_2d_units[u] = 0;
-                if (g_bound_tex_cube_units[u] == textures[i]) g_bound_tex_cube_units[u] = 0;
+                if (g_bound_tex_2d_units[u] == textures[i]) {
+                    g_bound_tex_2d_units[u] = 0;
+                    if (u < 32) g_gl_tex2d_inited_mask &= ~(1u << u);
+                }
+                if (g_bound_tex_cube_units[u] == textures[i]) {
+                    g_bound_tex_cube_units[u] = 0;
+                    if (u < 32) g_gl_texcube_inited_mask &= ~(1u << u);
+                }
             }
         }
     }
@@ -3033,6 +3599,7 @@ static void flush_rebased_attribs(void) {
     GLuint cur_ab = g_bound_array_buf;
     for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
         if ((m & 1u) && g_attrib_size[a] > 0) {
+            if (g_cfg_rebase_state_cache && g_attrib_rebased_off[a] == g_attrib_off[a]) continue;
             if (g_attrib_vbo[a] != cur_ab) {
                 cur_ab = g_attrib_vbo[a];
                 glBindBuffer(GL_ARRAY_BUFFER, cur_ab);
@@ -3098,12 +3665,15 @@ static void draw_elements_rebased_exec(GLenum mode, GLsizei count, uint16_t imin
     for (int a = 0; a < MAX_TRACKED_ATTRIBS && m; a++, m >>= 1) {
         if (m & 1u) {
             uintptr_t new_off = g_attrib_off[a] + (uintptr_t)imin * (uintptr_t)g_attrib_eff_stride[a];
+            if (g_cfg_rebase_state_cache && (g_attrib_rebased_dirty & (1u << a)) &&
+                g_attrib_rebased_off[a] == new_off) continue;
             if (g_attrib_vbo[a] != cur_ab) {
                 cur_ab = g_attrib_vbo[a];
                 glBindBuffer(GL_ARRAY_BUFFER, cur_ab);
             }
             glVertexAttribPointer((GLuint)a, g_attrib_size[a], g_attrib_type[a],
                                   g_attrib_norm[a], g_attrib_stride[a], (const void *)new_off);
+            g_attrib_rebased_off[a] = new_off;
         }
     }
     g_attrib_rebased_dirty |= g_attrib_en_mask;
@@ -3121,7 +3691,7 @@ static void draw_elements_rebased_exec(GLenum mode, GLsizei count, uint16_t imin
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_bound_ebo);
 }
 
-static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+static void draw_elements_impl(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     ++g_draw_cnt;
     if (g_bound_vao == 0 && g_bound_ebo != 0 && type == GL_UNSIGNED_SHORT &&
         count > 0 && count <= 65536 && (g_attrib_en_mask & 1u) != 0) {
@@ -3140,6 +3710,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
             // Fast lookup in static EBO rebase cache (16-way associative hash across 512 slots)
             uint32_t h = (g_bound_ebo * 2654435761u ^ (uint32_t)(off * 40503u) ^ ((uint32_t)count * 2246822519u))
                          & (REBASE_CACHE_SLOTS - 1u);
+            int no_gpu = 0;
             int lru_slot = (int)h;
             uint32_t lru_min = 0xFFFFFFFFu;
             for (int p = 0; p < 16; p++) {
@@ -3158,6 +3729,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
                         draw_elements_rebased_exec(mode, count, e->imin, e->rebased_ebo, NULL);
                         return;
                     }
+                    no_gpu = 1;
                     break;
                 }
                 if (!e->valid) {
@@ -3172,6 +3744,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
             // Cache miss: map EBO once, compute imin, and cache static rebased GPU EBO
             // (streaming/dynamic EBOs bypass static cache & glGenBuffers/glDeleteBuffers churn)
             g_rebase_cache_misses++;
+            rebase_record_miss(g_bound_ebo, off, count, gen, grec && grec->is_streaming, no_gpu);
             const uint16_t *idxp = (const uint16_t *)glMapBufferRange(
                 GL_ELEMENT_ARRAY_BUFFER, (GLintptr)off,
                 (GLsizeiptr)count * (GLsizeiptr)sizeof(uint16_t), GL_MAP_READ_BIT);
@@ -3216,6 +3789,7 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
                 }
                 EboRebaseRec *dst = &g_rebase_cache[lru_slot];
                 if (dst->valid) {
+                    rebase_history_remember(dst, 1);
                     EboGenRec *old_grec = ebo_find(dst->ebo);
                     if (old_grec && old_grec->cached_cnt > 0) old_grec->cached_cnt--;
                     if (dst->rebased_ebo) {
@@ -3274,10 +3848,54 @@ static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const 
     glDrawElements(mode, count, type, indices);
 }
 
-static void gl_shim_DrawArrays(GLenum mode, GLint first, GLsizei count) {
-    ++g_draw_cnt;
-    flush_rebased_attribs();
+static uint64_t g_perf_draw_us = 0;
+static uint64_t g_perf_cpu_us = 0;
+static uint64_t g_perf_swap_us = 0;
+static uint64_t g_perf_swap_return_us = 0;
+
+static void gl_shim_DrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+    diag_op(7, (unsigned)(mode), (unsigned)(count));
+    vita3k_guard_scene_textures();
+    if (g_cfg_draw_timers) {
+        uint64_t start = sceKernelGetProcessTimeWide();
+        draw_elements_impl(mode, count, type, indices);
+        g_perf_draw_us += sceKernelGetProcessTimeWide() - start;
+    } else {
+        draw_elements_impl(mode, count, type, indices);
+    }
+}
+
+static void draw_arrays_chunked(GLenum mode, GLint first, GLsizei count) {
+    // vitaGL's internal index buffer caps glDrawArrays at 0xC000 (49152) vertices;
+    // split larger non-strip draws into 0xC000 chunks (divisible by 2 and 3) to avoid silent corruption.
+    const GLsizei MAX_VGL_ARRAYS = 0xC000;
+    if (count > MAX_VGL_ARRAYS && (mode == GL_TRIANGLES || mode == GL_LINES || mode == GL_POINTS)) {
+        GLint cur = first;
+        GLsizei rem = count;
+        while (rem > 0) {
+            GLsizei chunk = rem > MAX_VGL_ARRAYS ? MAX_VGL_ARRAYS : rem;
+            glDrawArrays(mode, cur, chunk);
+            cur += chunk;
+            rem -= chunk;
+        }
+        return;
+    }
     glDrawArrays(mode, first, count);
+}
+
+static void gl_shim_DrawArrays(GLenum mode, GLint first, GLsizei count) {
+    diag_op(8, (unsigned)(mode), (unsigned)(count));
+    vita3k_guard_scene_textures();
+    ++g_draw_cnt;
+    if (g_cfg_draw_timers) {
+        uint64_t start = sceKernelGetProcessTimeWide();
+        flush_rebased_attribs();
+        draw_arrays_chunked(mode, first, count);
+        g_perf_draw_us += sceKernelGetProcessTimeWide() - start;
+    } else {
+        flush_rebased_attribs();
+        draw_arrays_chunked(mode, first, count);
+    }
 }
 
 // Softfp (AAPCS) trampolines for GL functions taking float args
@@ -3300,8 +3918,13 @@ static SFP void sfp_glVertexAttrib2f(GLuint i, GLfloat v0, GLfloat v1) { glVerte
 static SFP void sfp_glVertexAttrib3f(GLuint i, GLfloat v0, GLfloat v1, GLfloat v2) { glVertexAttrib3f(i, v0, v1, v2); }
 static SFP void sfp_glVertexAttrib4f(GLuint i, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) { glVertexAttrib4f(i, v0, v1, v2, v3); }
 
+static void gl_shim_Finish(void) { diag_op(10,0,0); glFinish(); }
+static void gl_shim_Flush(void) { diag_op(11,0,0); glFlush(); }
+
 void *egl_shim_get_proc_address(const char *procname) {
     if (!procname) return NULL;
+    if (strcmp(procname, "glFinish") == 0) return (void *)gl_shim_Finish;
+    if (strcmp(procname, "glFlush") == 0) return (void *)gl_shim_Flush;
     if (strcmp(procname, "glClearColor") == 0) return (void *)sfp_glClearColor;
     if (strcmp(procname, "glClearDepthf") == 0) return (void *)sfp_glClearDepthf;
     if (strcmp(procname, "glDepthRangef") == 0) return (void *)sfp_glDepthRangef;
@@ -3529,6 +4152,8 @@ EGLContext egl_shim_CreateContext(EGLDisplay dpy, EGLConfig config, EGLContext s
     (void)dpy; (void)config; (void)share_context; (void)attrib_list;
     LOGI("[EGL] eglCreateContext(share=%p)", share_context);
     egl_shim_ensure_vgl_init();
+    diag_register_thread();
+    diag_op(1, 0, 0);
     g_gl_thread_id = sceKernelGetThreadId();
     g_unity_gl_started = 1;
     g_cur_ctx = (EGLContext)0x5151;
@@ -3570,13 +4195,41 @@ static uint32_t g_hud_lpddr_mb     = 0;
 static uint32_t g_hud_cdram_mb     = 0;
 static uint32_t g_hud_heap_mb      = 0;
 
+// Claim a slot before the syscall so even a failed pin is attempted only once.
+static void pin_swap_thread_once(SceUID tid) {
+    static SceUID handled[16];
+    for (unsigned i = 0; i < sizeof(handled) / sizeof(handled[0]); i++) {
+        SceUID seen = __atomic_load_n(&handled[i], __ATOMIC_ACQUIRE);
+        if (seen == tid) return;
+        if (seen == 0) {
+            SceUID empty = 0;
+            if (__atomic_compare_exchange_n(&handled[i], &empty, tid, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                // Main game thread (IMPL00001) owns Core 0 exclusively; keep separate GL render thread on Core 1.
+                int gl_mask = (tid == g_main_thread_id) ? SCE_KERNEL_CPU_MASK_USER_0 : SCE_KERNEL_CPU_MASK_USER_1;
+                int rc = sceKernelChangeThreadCpuAffinityMask(tid, gl_mask);
+                LOGI("[AFFINITY] tid=0x%x role=GL mask=0x%x rc=0x%x",
+                     (unsigned)tid, gl_mask, (unsigned)rc);
+                return;
+            }
+            if (empty == tid) return;
+        }
+    }
+}
+
 EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     (void)dpy; (void)surface;
+    diag_register_thread();
     g_gl_thread_id = sceKernelGetThreadId();
+    if (g_cfg_thread_affinity) pin_swap_thread_once(g_gl_thread_id);
     uint32_t idx = ++g_swap_cnt;
+    g_vita3k_new_tex_in_scene = 0;
     uint64_t now = sceKernelGetProcessTimeWide();
+    static uint32_t hitch_prev_draws;
+    static uint64_t hitch_io, hitch_tex, hitch_ds, hitch_shader, hitch_draw, hitch_swap, hitch_prev_entry;
     uint32_t draws_this_frame = g_draw_cnt - g_prev_frame_draws;
     g_prev_frame_draws = g_draw_cnt;
+    g_last_frame_draws = draws_this_frame;
     uint64_t obb_now_b = bionic_io_get_obb_read_bytes();
     uint64_t obb_delta_b = (obb_now_b >= g_prev_frame_obb_b) ? (obb_now_b - g_prev_frame_obb_b) : 0ULL;
     g_prev_frame_obb_b = obb_now_b;
@@ -3584,6 +4237,26 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
     uint32_t tex_delta_u = tex_now_u - g_prev_frame_tex_u;
     g_prev_frame_tex_u = tex_now_u;
     uint64_t cur_frame_us = (g_prev_swap_us > 0 && now > g_prev_swap_us) ? (now - g_prev_swap_us) : 0ULL;
+    BionicObbIoStats hitch_obb;
+    bionic_io_get_obb_stats(&hitch_obb);
+    uint64_t hitch_tex_now = __atomic_load_n(&g_lp_tex_total_us, __ATOMIC_RELAXED);
+    uint64_t hitch_ds_now = __atomic_load_n(&g_lp_tex_ds_cpu_us, __ATOMIC_RELAXED);
+    uint64_t hitch_shader_now = __atomic_load_n(&g_lp_shd_us, __ATOMIC_RELAXED);
+    uint64_t hitch_frame_us = hitch_prev_entry && now > hitch_prev_entry ? now - hitch_prev_entry : 0;
+    hitch_prev_entry = now;
+    if (hitch_frame_us >= 100000 && hitch_prev_draws >= 60) {
+        LOGI("[HITCH] swap=%u frame_ms=%.2f prev_drw=%u obb_ms=%.2f tex_ms=%.2f astc_ms=%.2f shader_ms=%.2f draw_ms=%.2f swap_ms=%.2f scope=completed_processwide",
+             idx, (double)hitch_frame_us / 1000.0, hitch_prev_draws,
+             (double)(hitch_obb.read_us - hitch_io) / 1000.0,
+             (double)(hitch_tex_now - hitch_tex) / 1000.0,
+             (double)(hitch_ds_now - hitch_ds) / 1000.0,
+             (double)(hitch_shader_now - hitch_shader) / 1000.0,
+             (double)(g_perf_draw_us - hitch_draw) / 1000.0,
+             (double)(g_perf_swap_us - hitch_swap) / 1000.0);
+    }
+    hitch_prev_draws = draws_this_frame;
+    hitch_io = hitch_obb.read_us; hitch_tex = hitch_tex_now; hitch_ds = hitch_ds_now;
+    hitch_shader = hitch_shader_now; hitch_draw = g_perf_draw_us; hitch_swap = g_perf_swap_us;
     int vid_playing = video_vita_is_playing();
     int active_load_frame = (obb_delta_b >= 128ULL * 1024ULL) || (tex_delta_u >= 3u) || (cur_frame_us >= 180000ULL);
     if (active_load_frame && draws_this_frame < 20) {
@@ -3670,12 +4343,64 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             uint32_t heap_f_mb = s_cached_heap_f_mb;
             uint32_t vgl_ram_mb  = (uint32_t)(vglMemFree(VGL_MEM_RAM) / (1024 * 1024));
             uint32_t vgl_vram_mb = (uint32_t)(vglMemFree(VGL_MEM_VRAM) / (1024 * 1024));
+            if (!g_is_vita3k && vgl_vram_mb > 140u) {
+                g_is_vita3k = 1;
+                LOGI("[VGL-ENV] Vita3K detected (vgl_vram=%uMB > 140MB); enabling VKTextureCache staging-ring flush guard", vgl_vram_mb);
+            }
+            if (g_cfg_pool_telemetry)
+                LOGI("[POOL] swap=%u ram_kb=%u vram_kb=%u phycont_kb=%u external_kb=%u sys_phycont_kb=%u",
+                     idx, (unsigned)(vglMemFree(VGL_MEM_RAM) / 1024),
+                     (unsigned)(vglMemFree(VGL_MEM_VRAM) / 1024),
+                     (unsigned)(vglMemFree(VGL_MEM_PHYCONT) / 1024),
+                     (unsigned)(vglMemFree(VGL_MEM_EXTERNAL) / 1024),
+                     (unsigned)(mi.size_phycont / 1024));
 
-            LOGI("[PERF] swap=%u res=%dx%d fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u sys_lpddr=%uMB sys_cdram=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved)",
+            diag_snapshot(vglMemFree(VGL_MEM_RAM)/1024, vglMemFree(VGL_MEM_VRAM)/1024, vglMemFree(VGL_MEM_PHYCONT)/1024, mi.size_user/1024, mi.size_cdram/1024, mi.size_phycont/1024, heap_u_mb, heap_f_mb);
+            if (g_cfg_threads_telemetry) diag_threads_window();
+            unsigned gc_events, alloc_failures;
+            vgl_diagnostics_window(&gc_events, &alloc_failures);
+            if (g_cfg_vgl_diagnostics) LOGI("[VGL] swap=%u forced_gc=%u alloc_fail=%u", idx, gc_events, alloc_failures);
+            static uint64_t last_cpu_us = 0, last_swap_us = 0, last_draw_us = 0;
+            static uint32_t last_st_skip = 0;
+            double cpu_ms = (double)(g_perf_cpu_us - last_cpu_us) / (1000.0 * dframes);
+            double swap_ms = (double)(g_perf_swap_us - last_swap_us) / (1000.0 * dframes);
+            double draw_us = (double)(g_perf_draw_us - last_draw_us) / dframes;
+            uint32_t dst_skip = g_gl_state_skipped - last_st_skip;
+            last_cpu_us = g_perf_cpu_us; last_swap_us = g_perf_swap_us; last_draw_us = g_perf_draw_us; last_st_skip = g_gl_state_skipped;
+            LOGI("[PERF] swap=%u res=%dx%d fps=%.1f avg=%.1fms max=%.1fms drw/f=%u rebased=%u(hit=%u,dyn=%u,miss=%u,ebo=%uKB) shd_miss=%u st_skip=%u sys_lpddr=%uMB sys_cdram=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_used=%uMB heap_free=%uMB tex_ds=%u(%uKB_saved) cpu_ms=%.2f swap_ms=%.2f draw_us=%.1f",
                  idx, g_disp_w, g_disp_h, fps, avg_ms, max_ms, drw_pf,
-                 dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm,
+                 dreb, dhit, ddyn, dmiss, (unsigned)(g_rebase_ebo_bytes / 1024u), dshdm, dst_skip,
                  lpddr_mb, cdram_mb, vgl_ram_mb, vgl_vram_mb, heap_u_mb, heap_f_mb,
-                 g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL));
+                 g_tex_downscaled_cnt, (unsigned)(g_tex_bytes_saved / 1024ULL), cpu_ms, swap_ms, draw_us);
+            {
+                unsigned fds, maps, ebos = 0, tombstones = 0, rebase = 0, rings = 0, vbuf = 0;
+                uint32_t mb_cnt = 0, mb_kb = 0, mb_pk_kb = 0, mb_fb = 0;
+                bionic_io_resource_counts(&fds, &maps);
+                dynlib_get_mb_stats(&mb_cnt, &mb_kb, &mb_pk_kb, &mb_fb);
+                for (int i = 0; i < EBO_GEN_SLOTS; ++i) {
+                    if (g_ebo_gen[i].ebo == EBO_TOMBSTONE) ++tombstones;
+                    else if (g_ebo_gen[i].ebo) ++ebos;
+                }
+                for (int i = 0; i < REBASE_CACHE_SLOTS; ++i) rebase += !!g_rebase_cache[i].valid;
+                for (int i = 0; i < BUF_RING_SLOTS; ++i) rings += !!g_buf_ring[i].buf;
+                for (int i = 0; i < VRAM_BUF_SLOTS; ++i) vbuf += !!g_vram_bufs[i].buf;
+                LOGI("[RES] swap=%u tracked_fds_approx=%u mmap=%u/4096 mb=%u(%uKB,pk=%uKB,fb=%u) ebo=%u/4096 tomb=%u rebase=%u/1024 ring=%u/%u(ovf=%u) vbuf=%u/2048 heap_used=%uMB heap_free=%uMB vgl_ram=%uMB vgl_vram=%uMB heap_sample_age_windows=%u",
+                     idx, fds, maps, mb_cnt, mb_kb, mb_pk_kb, mb_fb, ebos, tombstones, rebase, rings, (unsigned)BUF_RING_SLOTS, g_buf_ring_overflows, vbuf,
+                     heap_u_mb, heap_f_mb, vgl_ram_mb, vgl_vram_mb, (s_perf_win_cnt - 1u) % 5u);
+                ebo_gen_rehash_if_needed(tombstones);
+            }
+            {
+                int top = 0;
+                for (int i = 1; i < 16; i++)
+                    if (g_rebase_offenders[i].misses > g_rebase_offenders[top].misses) top = i;
+                RebaseOffender *o = &g_rebase_offenders[top];
+                LOGI("[REBASE] swap=%u miss_reason=new:%u,evicted:%u,gen:%u,stream:%u,no_gpu:%u top_approx=ebo:%u,count:%d,offset:%u,events:%u",
+                     idx, g_rebase_reasons[0], g_rebase_reasons[1], g_rebase_reasons[2],
+                     g_rebase_reasons[3], g_rebase_reasons[4], o->ebo, (int)o->count,
+                     (unsigned)o->off, o->misses);
+                memset(g_rebase_reasons, 0, sizeof(g_rebase_reasons));
+                memset(g_rebase_offenders, 0, sizeof(g_rebase_offenders));
+            }
             {
                 static uint32_t s_vram_prev_mb = 9999u;
                 static uint32_t s_vram_min_mb  = 9999u;
@@ -3752,8 +4477,84 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
                                    g_hud_heap_mb, &st);
     }
 
+    if (g_menu_open) {
+        VitaOverlaySavedState st;
+        capture_overlay_state(&st);
+        VitaConfigMenuState ms;
+        ms.selected                = g_menu_selected;
+        ms.unlock_full_version     = g_cfg_unlock_full_version;
+        ms.unlock_all_progress     = g_cfg_unlock_all_progress;
+        ms.unlock_all_skills_stats = g_cfg_unlock_all_skills_stats;
+        ms.show_fps                = g_show_perf_hud;
+        ms.fps_cap                 = g_cfg_fps_cap;
+        ms.saved_flash             = (now < g_menu_saved_until_us) ? 1 : 0;
+        vita_overlay_draw_config_menu(&ms, &st);
+    }
+
     test_harness_before_swap(idx);
+    uint64_t swap_entry_us = sceKernelGetProcessTimeWide();
+    if (g_perf_swap_return_us) g_perf_cpu_us += swap_entry_us - g_perf_swap_return_us;
+    diag_op(1, idx, 0);
     vglSwapBuffers(GL_FALSE);
+    g_perf_swap_return_us = sceKernelGetProcessTimeWide();
+    __atomic_add_fetch(&g_completed_swaps, 1u, __ATOMIC_RELAXED);
+    diag_swap_complete();
+    g_perf_swap_us += g_perf_swap_return_us - swap_entry_us;
+    // Deletion is deferred by vitaGL for in-flight GPU work. Rate limit to avoid
+    // recreating the cache on every frame when all pools are under pressure.
+    static uint64_t last_trim_us;
+    if (g_cfg_cache_trim_kb && g_rebase_ebo_bytes &&
+        g_perf_swap_return_us - last_trim_us >= 10000000ULL &&
+        vglMemFree(VGL_MEM_RAM) < (size_t)g_cfg_cache_trim_kb * 1024u &&
+        vglMemFree(VGL_MEM_VRAM) < (size_t)g_cfg_cache_trim_kb * 1024u &&
+        vglMemFree(VGL_MEM_PHYCONT) < (size_t)g_cfg_cache_trim_kb * 1024u) {
+        unsigned bytes = g_rebase_ebo_bytes, entries = 0;
+        for (int i = 0; i < REBASE_CACHE_SLOTS; ++i) {
+            EboRebaseRec *e = &g_rebase_cache[i];
+            if (!e->valid) continue;
+            EboGenRec *rec = ebo_find(e->ebo);
+            if (rec && rec->cached_cnt) --rec->cached_cnt;
+            rebase_history_remember(e, 1);
+            if (e->rebased_ebo) glDeleteBuffers(1, &e->rebased_ebo);
+            e->valid = 0; e->rebased_ebo = 0; e->bytes = 0;
+            ++entries;
+        }
+        g_rebase_ebo_bytes = 0;
+        last_trim_us = g_perf_swap_return_us;
+        LOGI("[CACHE-TRIM] swap=%u entries=%u bytes=%u deferred=1", idx, entries, bytes);
+    }
+
+    // Reclaim oversized transient texture decode/conversion scratch buffers after 120 idle swaps
+    // (frees 1-5 MB of Newlib heap once stage loading finishes; lazily re-allocated on next load).
+    if (g_cfg_scratch_trim && (g_ds_scratch_cap > 256u * 1024u || g_conv_scratch_cap > 256u * 1024u)) {
+        static uint32_t s_last_tex_u = 0;
+        static uint32_t s_idle_swaps = 0;
+        uint32_t cur_tex_u = __atomic_load_n(&g_lp_tex_uploads, __ATOMIC_RELAXED);
+        if (cur_tex_u == s_last_tex_u) {
+            if (++s_idle_swaps >= 120u) {
+                size_t freed_b = 0;
+                if (g_ds_scratch && g_ds_scratch_cap > 256u * 1024u) {
+                    freed_b += g_ds_scratch_cap;
+                    free(g_ds_scratch);
+                    g_ds_scratch = NULL;
+                    g_ds_scratch_cap = 0;
+                }
+                if (g_conv_scratch && g_conv_scratch_cap > 256u * 1024u) {
+                    freed_b += g_conv_scratch_cap;
+                    free(g_conv_scratch);
+                    g_conv_scratch = NULL;
+                    g_conv_scratch_cap = 0;
+                }
+                if (freed_b > 0) {
+                    LOGI("[SCRATCH-TRIM] swap=%u freed=%uKB", idx, (unsigned)(freed_b / 1024u));
+                }
+                s_idle_swaps = 0;
+            }
+        } else {
+            s_last_tex_u = cur_tex_u;
+            s_idle_swaps = 0;
+        }
+    }
 
     if (g_cfg_fps_cap == 30) {
         uint64_t after = sceKernelGetProcessTimeWide();

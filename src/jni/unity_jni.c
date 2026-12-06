@@ -1,3 +1,5 @@
+#include "reimpl/hang_diag.h"
+#include <psp2/kernel/cpu.h>
 #include "jni/unity_jni.h"
 #include "reimpl/egl_shim.h"
 #include "reimpl/fmod_vita.h"
@@ -515,6 +517,7 @@ typedef struct {
 } HandlerMsgArgs;
 
 static int handler_msg_thread(SceSize args, void *argp) {
+    diag_register_thread();
     (void)args;
     HandlerMsgArgs *a = (HandlerMsgArgs *)argp;
     jlong proxy_ptr = a->proxy_ptr;
@@ -530,6 +533,8 @@ static int handler_msg_thread(SceSize args, void *argp) {
         fn(&jni, NULL, proxy_ptr, cb_cls, (jobject)hm_mid, jargs);
         LOGI("[JNI] HandlerThread handleMessage(what=%d) returned", (int)what);
     }
+    diag_unregister_thread();
+    sceKernelExitDeleteThread(0);
     return 0;
 }
 
@@ -538,9 +543,10 @@ static void m_sendToTarget(jmethodID id, va_list args) {
     HandlerMsgArgs a;
     a.proxy_ptr = g_choreo_proxy_ptr;
     a.what = g_msg_what;
-    SceUID th = sceKernelCreateThread("jni_handler", handler_msg_thread, 0x10000100, 0x20000, 0, 0, NULL);
+    SceUID th = sceKernelCreateThread("jni_handler", handler_msg_thread, 0x10000100, 0x20000, 0, egl_shim_audio_cpu_mask(), NULL);
     if (th >= 0) {
-        sceKernelStartThread(th, sizeof(a), &a);
+        if (sceKernelStartThread(th, sizeof(a), &a) < 0)
+            sceKernelDeleteThread(th);
     }
 }
 

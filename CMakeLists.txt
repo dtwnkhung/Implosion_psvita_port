@@ -30,9 +30,9 @@ endif()
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu11 -O3 -g -Wall -Wno-unused-function -Wno-unused-parameter -Wno-pointer-sign -Wno-incompatible-pointer-types")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-q -ffunction-sections -fdata-sections -std=gnu++17 -O3 -g -fno-exceptions -Wno-write-strings -Wno-psabi")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections -Wl,--wrap=memcpy,--wrap=memmove,--wrap=memset -Wl,--defsym=__sce_headroom=0x10000")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-q -Wl,--gc-sections -Wl,--wrap=memcpy,--wrap=memmove,--wrap=memset,--wrap=sceClibPrintf -Wl,--defsym=__sce_headroom=0x10000")
 
-set(KUBRIDGE_STUB "${CMAKE_SOURCE_DIR}/build_third_party/kubridge/stubs/libkubridge_stub.a")
+set(KUBRIDGE_STUB "${CMAKE_SOURCE_DIR}/build_third_party/kubridge/stubs/libkubridge_stub_weak.a")
 
 if(NOT EXISTS "${KUBRIDGE_STUB}")
   message(FATAL_ERROR "Missing kubridge stub. Run tools/setup_deps.sh first.")
@@ -43,6 +43,9 @@ add_executable(${PROJECT_NAME}
   src/loader/so_util.c
   src/loader/unlock_hooks.c
   src/reimpl/logger.c
+  src/reimpl/vgl_diagnostics.c
+  src/reimpl/hang_diag.c
+  src/reimpl/crash_handler.c
   src/reimpl/bionic_errno.c
   src/reimpl/bionic_io.c
   src/reimpl/bionic_pthread.c
@@ -74,8 +77,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_link_libraries(${PROJECT_NAME}
-  vitaGL
-  "${KUBRIDGE_STUB}"
+  ${CMAKE_SOURCE_DIR}/third_party/vitaGL/libvitaGL.a
   vitashark
   SceShaccCgExt
   mathneon
@@ -100,6 +102,7 @@ target_link_libraries(${PROJECT_NAME}
   SceLibKernel_stub
   SceShaccCg_stub_weak
   taihen_stub
+  "${KUBRIDGE_STUB}"
   m
 )
 

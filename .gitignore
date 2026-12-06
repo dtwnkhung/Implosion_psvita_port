@@ -30,8 +30,21 @@ third_party/FalsoJNI/
 *.elf
 
 # Logs & temporary captures
+logs/
+tools/__pycache__/
+*.psp2dmp
+*.ppm
 analysis/agy_run.log
+analysis/agy_orch_stream.jsonl
 *.log
 !analysis/verify/*.log
 analysis/il2cpp_dump/
 analysis/tmp/
+analysis/hw_run_*/
+analysis/hw_crash_*/
+analysis/hw_stage_tour/backup/
+analysis/hw_stage_tour/batch*/
+analysis/hw_stage_tour/smoke_*/
+analysis/hw_stage_tour/custom_*/
+analysis/verify/stage_tour/batch*/
+analysis/vpk_backup/

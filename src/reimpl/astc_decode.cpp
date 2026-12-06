@@ -444,3 +444,31 @@ extern "C" void astc_pack_rgba_to_rgb565(const uint8_t *rgba, uint16_t *rgb565, 
         }
     }
 }
+
+extern "C" void stb_compress_dxt_block(unsigned char *dest,
+                                       const unsigned char *src_rgba_four_bytes_per_pixel,
+                                       int alpha, int mode);
+
+extern "C" void astc_pack_rgba_to_dxt(const uint8_t *rgba, uint8_t *dst_dxt, int w, int h, int is_dxt5) {
+    if (!rgba || !dst_dxt || w < 4 || h < 4 || (w & 3) != 0 || (h & 3) != 0) return;
+    const size_t row_stride = (size_t)w * 4u;
+    const size_t blk_out_sz = is_dxt5 ? 16u : 8u;
+    uint8_t blk[64];
+    uint8_t *out = dst_dxt;
+    for (int by = 0; by < h; by += 4) {
+        const uint8_t *r0 = rgba + (size_t)by * row_stride;
+        for (int bx = 0; bx < w; bx += 4) {
+            const uint8_t *p = r0 + (size_t)bx * 4u;
+            memcpy(blk +  0, p,                  16u);
+            memcpy(blk + 16, p + row_stride,     16u);
+            memcpy(blk + 32, p + row_stride * 2, 16u);
+            memcpy(blk + 48, p + row_stride * 3, 16u);
+            if (!is_dxt5) {
+                // stb_dxt v1.09 requires constant alpha when alpha=0 for fast solid-block check
+                for (int i = 3; i < 64; i += 4) blk[i] = 255u;
+            }
+            stb_compress_dxt_block(out, blk, is_dxt5 ? 1 : 0, 0 /* STB_DXT_NORMAL */);
+            out += blk_out_sz;
+        }
+    }
+}

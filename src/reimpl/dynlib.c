@@ -22,6 +22,8 @@
 #include <zlib.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/clib.h>
+#include <psp2/kernel/sysmem.h>
+#include "loader/so_util.h"
 
 static void *bionic_aeabi_memset(void *dst, size_t n, int c) {
     return sceClibMemset(dst, c, n);
@@ -159,18 +161,313 @@ static size_t stub_strlcpy(char *dst, const char *src, size_t size) {
     }
     return slen;
 }
+static void alloc_breadcrumb(const char *kind, uint64_t size, const void *result,
+                             const void *failure, uintptr_t caller) {
+    if (result != failure && size <= 256ULL * 1024 * 1024) return;
+    int saved_errno = errno;
+    so_module *mod = so_find_module_by_addr(caller & ~(uintptr_t)1);
+    SceKernelFreeMemorySizeInfo mi = {0};
+    mi.size = sizeof(mi);
+    sceKernelGetFreeMemorySize(&mi);
+    struct mallinfo heap = mallinfo();
+    LOGE("[ALLOC-FAIL] op=%s size=%llu result=%p caller=%s+0x%x thread=0x%x heap_free=%u lpddr_free=%u",
+         kind, (unsigned long long)size, result, (mod && mod->soname) ? mod->soname : "unknown",
+         (unsigned)(mod ? (caller & ~(uintptr_t)1) - mod->load_addr : caller),
+         (unsigned)sceKernelGetThreadId(), (unsigned)heap.fordblks, (unsigned)mi.size_user);
+    impl_log_flush();
+    errno = saved_errno;
+}
+
+// Off-heap paged MemBlock allocator for large guest allocations (>= 512 KB) and
+// newlib OOM fallback. VitaSDK newlib dlmalloc has HAVE_MMAP=0, so mixing multi-MB
+// Unity VertexData/Mesh/Texture/AssetBundle buffers with small persistent objects
+// fragments the sbrk arena until 2 MB allocs fail with 50+ MB free in fordblks.
+// SCE_KERNEL_MEMBLOCK_TYPE_USER_RW uses 4 KB paged virtual memory (zero physical
+// fragmentation) and returns 100% of pages to sys_lpddr immediately on free().
+#define MB_ALLOC_THRESHOLD  (512u * 1024u)
+#define MB_ALLOC_MAX_SIZE   (256u * 1024u * 1024u)
+#define MB_TABLE_CAP        2048u
+#define MB_TABLE_MASK       (MB_TABLE_CAP - 1u)
+#define MB_TABLE_MAX_LOAD   1536u
+
+typedef struct {
+    void   *ptr;
+    SceUID  uid;
+    size_t  req_size;
+    size_t  aligned_size;
+} MbAllocRec;
+
+static MbAllocRec g_mb_table[MB_TABLE_CAP];
+static SceKernelLwMutexWork g_mb_mtx;
+static int g_mb_mtx_inited;
+static uint32_t g_mb_live_count;
+static uint64_t g_mb_live_bytes;
+static uint64_t g_mb_peak_bytes;
+static uint32_t g_mb_fallback_count;
+
+static inline void mb_lock(void) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&g_mb_mtx_inited, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        sceKernelCreateLwMutex(&g_mb_mtx, "bionic_mb", 0, 0, NULL);
+        __atomic_store_n(&g_mb_mtx_inited, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&g_mb_mtx_inited, __ATOMIC_ACQUIRE) != 2) sceKernelDelayThread(100);
+    }
+    sceKernelLockLwMutex(&g_mb_mtx, 1, NULL);
+}
+static inline void mb_unlock(void) { sceKernelUnlockLwMutex(&g_mb_mtx, 1); }
+
+static inline uint32_t mb_hash(const void *ptr) {
+    return (uint32_t)((((uintptr_t)ptr) >> 12) * 2654435761u) & MB_TABLE_MASK;
+}
+
+void dynlib_get_mb_stats(uint32_t *live_cnt, uint32_t *live_kb, uint32_t *peak_kb, uint32_t *fb_cnt) {
+    if (live_cnt) *live_cnt = __atomic_load_n(&g_mb_live_count, __ATOMIC_RELAXED);
+    if (live_kb)  *live_kb  = (uint32_t)(__atomic_load_n(&g_mb_live_bytes, __ATOMIC_RELAXED) / 1024u);
+    if (peak_kb)  *peak_kb  = (uint32_t)(__atomic_load_n(&g_mb_peak_bytes, __ATOMIC_RELAXED) / 1024u);
+    if (fb_cnt)   *fb_cnt   = __atomic_load_n(&g_mb_fallback_count, __ATOMIC_RELAXED);
+}
+
+static void *mb_alloc(size_t size, int is_fallback) {
+    if (size == 0) size = 1u;
+    if (size > MB_ALLOC_MAX_SIZE) return NULL;
+    if (__atomic_load_n(&g_mb_live_count, __ATOMIC_RELAXED) >= MB_TABLE_MAX_LOAD) return NULL;
+
+    SceSize aligned_sz = (SceSize)((size + 4095u) & ~4095u);
+    SceUID uid = sceKernelAllocMemBlock("bionic_big", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, aligned_sz, NULL);
+    if (uid < 0) return NULL;
+    void *base = NULL;
+    if (sceKernelGetMemBlockBase(uid, &base) < 0 || !base) {
+        sceKernelFreeMemBlock(uid);
+        return NULL;
+    }
+
+    mb_lock();
+    if (g_mb_live_count >= MB_TABLE_MAX_LOAD) {
+        mb_unlock();
+        sceKernelFreeMemBlock(uid);
+        return NULL;
+    }
+    uint32_t idx = mb_hash(base);
+    while (g_mb_table[idx].ptr != NULL) {
+        idx = (idx + 1u) & MB_TABLE_MASK;
+    }
+    g_mb_table[idx].ptr = base;
+    g_mb_table[idx].uid = uid;
+    g_mb_table[idx].req_size = size;
+    g_mb_table[idx].aligned_size = aligned_sz;
+    uint32_t cnt = __atomic_add_fetch(&g_mb_live_count, 1u, __ATOMIC_RELAXED);
+    (void)cnt;
+    uint64_t live = __atomic_add_fetch(&g_mb_live_bytes, (uint64_t)aligned_sz, __ATOMIC_RELAXED);
+    uint64_t peak = __atomic_load_n(&g_mb_peak_bytes, __ATOMIC_RELAXED);
+    if (live > peak) __atomic_store_n(&g_mb_peak_bytes, live, __ATOMIC_RELAXED);
+    if (is_fallback) __atomic_add_fetch(&g_mb_fallback_count, 1u, __ATOMIC_RELAXED);
+    mb_unlock();
+    return base;
+}
+
+static int mb_try_free(void *ptr) {
+    SceUID uid = -1;
+    size_t aligned_sz = 0;
+
+    mb_lock();
+    uint32_t idx = mb_hash(ptr);
+    for (uint32_t probe = 0; probe < MB_TABLE_CAP; ++probe) {
+        if (g_mb_table[idx].ptr == NULL) break;
+        if (g_mb_table[idx].ptr == ptr) {
+            uid = g_mb_table[idx].uid;
+            aligned_sz = g_mb_table[idx].aligned_size;
+            // Backward-shift deletion (no tombstones)
+            uint32_t hole = idx;
+            uint32_t cur = (hole + 1u) & MB_TABLE_MASK;
+            while (g_mb_table[cur].ptr != NULL) {
+                uint32_t home = mb_hash(g_mb_table[cur].ptr);
+                if (((hole - home) & MB_TABLE_MASK) < ((cur - home) & MB_TABLE_MASK)) {
+                    g_mb_table[hole] = g_mb_table[cur];
+                    hole = cur;
+                }
+                cur = (cur + 1u) & MB_TABLE_MASK;
+            }
+            g_mb_table[hole].ptr = NULL;
+            g_mb_table[hole].uid = -1;
+            g_mb_table[hole].req_size = 0;
+            g_mb_table[hole].aligned_size = 0;
+            __atomic_sub_fetch(&g_mb_live_count, 1u, __ATOMIC_RELAXED);
+            __atomic_sub_fetch(&g_mb_live_bytes, (uint64_t)aligned_sz, __ATOMIC_RELAXED);
+            break;
+        }
+        idx = (idx + 1u) & MB_TABLE_MASK;
+    }
+    mb_unlock();
+
+    if (uid >= 0) {
+        sceKernelFreeMemBlock(uid);
+        return 1;
+    }
+    return 0;
+}
+
+// Returns: 0 = not a MemBlock; 1 = resized in-place (caller returns ptr);
+//          2 = is a MemBlock, needs move (old_req_out populated).
+static int mb_check_realloc(void *ptr, size_t new_size, size_t *old_req_out) {
+    int status = 0;
+    mb_lock();
+    uint32_t idx = mb_hash(ptr);
+    for (uint32_t probe = 0; probe < MB_TABLE_CAP; ++probe) {
+        if (g_mb_table[idx].ptr == NULL) break;
+        if (g_mb_table[idx].ptr == ptr) {
+            size_t old_req = g_mb_table[idx].req_size;
+            size_t cap = g_mb_table[idx].aligned_size;
+            if (new_size <= cap && (new_size >= MB_ALLOC_THRESHOLD || (cap - new_size) < 256u * 1024u)) {
+                g_mb_table[idx].req_size = new_size;
+                status = 1;
+            } else {
+                if (old_req_out) *old_req_out = old_req;
+                status = 2;
+            }
+            break;
+        }
+        idx = (idx + 1u) & MB_TABLE_MASK;
+    }
+    mb_unlock();
+    return status;
+}
+
 // Zero-initializing Bionic heap allocators (matches Android Scudo ZeroContents semantics
 // and prevents Unity from reading stale newlib heap bytes on failed OBB archive reads).
-static void *bionic_malloc(size_t size) {
+static void *bionic_malloc_core(size_t size, uintptr_t caller, const char *kind) {
     size_t n = size ? size : 1u;
-    void *p = malloc(n);
-    if (p) sceClibMemset(p, 0, n);
+    void *p = NULL;
+    if (n <= MB_ALLOC_MAX_SIZE) {
+        if (n >= MB_ALLOC_THRESHOLD) {
+            p = mb_alloc(n, 0);
+            if (!p) {
+                p = malloc(n);
+                if (p) sceClibMemset(p, 0, n);
+            }
+        } else {
+            p = malloc(n);
+            if (p) {
+                sceClibMemset(p, 0, n);
+            } else {
+                p = mb_alloc(n, 1);
+            }
+        }
+    }
+    alloc_breadcrumb(kind, size, p, NULL, caller);
     return p;
 }
+
+static void *bionic_malloc(size_t size) {
+    return bionic_malloc_core(size, (uintptr_t)__builtin_return_address(0), "malloc");
+}
+
 static void *bionic_memalign(size_t alignment, size_t size) {
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
     size_t n = size ? size : 1u;
-    void *p = memalign(alignment, n);
-    if (p && size > 0) sceClibMemset(p, 0, size);
+    void *p = NULL;
+    if (n <= MB_ALLOC_MAX_SIZE) {
+        if (alignment <= 4096u && n >= MB_ALLOC_THRESHOLD) {
+            p = mb_alloc(n, 0);
+            if (!p) {
+                p = memalign(alignment, n);
+                if (p && size > 0) sceClibMemset(p, 0, size);
+            }
+        } else {
+            p = memalign(alignment, n);
+            if (p) {
+                if (size > 0) sceClibMemset(p, 0, size);
+            } else if (alignment <= 4096u) {
+                p = mb_alloc(n, 1);
+            }
+        }
+    }
+    alloc_breadcrumb("memalign", size, p, NULL, caller);
+    return p;
+}
+
+static void *bionic_calloc_diag(size_t n, size_t size) {
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    uint64_t total64 = (uint64_t)n * (uint64_t)size;
+    void *p = NULL;
+    if (total64 <= MB_ALLOC_MAX_SIZE) {
+        size_t total = (size_t)total64;
+        if (total >= MB_ALLOC_THRESHOLD) {
+            p = mb_alloc(total, 0);
+            if (!p) p = calloc(n, size);
+        } else {
+            p = calloc(n, size);
+            if (!p) p = mb_alloc(total ? total : 1u, 1);
+        }
+    }
+    alloc_breadcrumb("calloc", total64, p, NULL, caller);
+    return p;
+}
+
+static void bionic_free(void *ptr) {
+    if (!ptr) return;
+    if ((((uintptr_t)ptr) & 0xFFFu) == 0 &&
+        __atomic_load_n(&g_mb_live_count, __ATOMIC_RELAXED) > 0) {
+        if (mb_try_free(ptr)) return;
+    }
+    free(ptr);
+}
+
+static void *bionic_realloc_diag(void *ptr, size_t size) {
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    if (!ptr) return bionic_malloc_core(size, caller, "realloc");
+    if (size == 0) {
+        bionic_free(ptr);
+        return NULL;
+    }
+    if (size > MB_ALLOC_MAX_SIZE) {
+        alloc_breadcrumb("realloc", size, NULL, NULL, caller);
+        return NULL;
+    }
+
+    if ((((uintptr_t)ptr) & 0xFFFu) == 0 &&
+        __atomic_load_n(&g_mb_live_count, __ATOMIC_RELAXED) > 0) {
+        size_t old_req = 0;
+        int st = mb_check_realloc(ptr, size, &old_req);
+        if (st == 1) return ptr;
+        if (st == 2) {
+            void *new_p = bionic_malloc_core(size, caller, "realloc");
+            if (!new_p) return NULL;
+            size_t copy_sz = old_req < size ? old_req : size;
+            if (copy_sz > 0) sceClibMemcpy(new_p, ptr, copy_sz);
+            mb_try_free(ptr);
+            return new_p;
+        }
+    }
+
+    // ptr is a newlib heap allocation
+    if (size >= MB_ALLOC_THRESHOLD) {
+        size_t old_sz = malloc_usable_size(ptr);
+        void *new_p = mb_alloc(size, 0);
+        if (new_p) {
+            size_t copy_sz = old_sz < size ? old_sz : size;
+            if (copy_sz > 0) sceClibMemcpy(new_p, ptr, copy_sz);
+            free(ptr);
+            return new_p;
+        }
+    }
+    void *p = realloc(ptr, size);
+    if (!p) {
+        size_t old_sz = malloc_usable_size(ptr);
+        p = mb_alloc(size, 1);
+        if (p) {
+            size_t copy_sz = old_sz < size ? old_sz : size;
+            if (copy_sz > 0) sceClibMemcpy(p, ptr, copy_sz);
+            free(ptr);
+            return p;
+        }
+    }
+    alloc_breadcrumb("realloc", size, p, NULL, caller);
+    return p;
+}
+static void *bionic_mmap_diag(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+    void *p = bionic_mmap(addr, length, prot, flags, fd, offset);
+    alloc_breadcrumb("mmap", length, p, (void *)-1, (uintptr_t)__builtin_return_address(0));
     return p;
 }
 
@@ -520,7 +817,7 @@ static const so_default_dynlib g_default_dynlib[] = {
     { "fsync", (uintptr_t)&bionic_fsync },
     { "ftruncate", (uintptr_t)&bionic_ftruncate },
     { "truncate", (uintptr_t)&bionic_truncate },
-    { "mmap", (uintptr_t)&bionic_mmap },
+    { "mmap", (uintptr_t)&bionic_mmap_diag },
     { "munmap", (uintptr_t)&bionic_munmap },
     { "mprotect", (uintptr_t)&bionic_mprotect },
     { "msync", (uintptr_t)&bionic_msync },
@@ -586,9 +883,9 @@ static const so_default_dynlib g_default_dynlib[] = {
 
     // Memory / String / Stdlib
     { "malloc", (uintptr_t)&bionic_malloc },
-    { "calloc", (uintptr_t)&calloc },
-    { "realloc", (uintptr_t)&realloc },
-    { "free", (uintptr_t)&free },
+    { "calloc", (uintptr_t)&bionic_calloc_diag },
+    { "realloc", (uintptr_t)&bionic_realloc_diag },
+    { "free", (uintptr_t)&bionic_free },
     { "memalign", (uintptr_t)&bionic_memalign },
     { "memcpy", (uintptr_t)&sceClibMemcpy },
     { "memmove", (uintptr_t)&sceClibMemmove },

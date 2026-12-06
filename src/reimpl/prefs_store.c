@@ -85,23 +85,23 @@ void prefs_store_load(void) {
             synced = 1;
         }
     }
-    // One-time M11 migration: M8-M10 seeded QUALITY_SETTINGS=0 (Low, 628x356 RT) on Vita.
-    // Restore Medium (1 -> full 960x544 panel resolution) once per upgrade while still
-    // honoring any subsequent user change inside OPTIONS.
+    // One-time M13 migration: set default graphics quality to Low (0) on PS Vita for smoother FPS
+    // while honoring any subsequent user selection inside OPTIONS.
     int qi = find_entry("QUALITY_SETTINGS");
-    if (find_entry("IMPL_M11_QUALITY_RESET") < 0) {
-        int mi = alloc_entry("IMPL_M11_QUALITY_RESET");
+    if (find_entry("IMPL_M13_QUALITY_LOW_RESET") < 0) {
+        int mi = alloc_entry("IMPL_M13_QUALITY_LOW_RESET");
         if (mi >= 0) {
             g_prefs[mi].type = 'i';
             snprintf(g_prefs[mi].val, sizeof(g_prefs[mi].val), "1");
+            synced = 1;
         }
-        if (qi < 0 || atoi(g_prefs[qi].val) == 0) {
+        if (qi < 0 || atoi(g_prefs[qi].val) == 1) {
             int idx = (qi >= 0) ? qi : alloc_entry("QUALITY_SETTINGS");
             if (idx >= 0) {
                 g_prefs[idx].type = 'i';
-                snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "1");
-                LOGI("[QUALITY] %s QUALITY_SETTINGS=1 (Medium) for native Vita resolution",
-                     (qi >= 0) ? "Upgraded M8/M10 Low->" : "Seeded default");
+                snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "0");
+                LOGI("[QUALITY] %s QUALITY_SETTINGS=0 (Low) for PS Vita default performance",
+                     (qi >= 0) ? "Migrated Medium->" : "Seeded default");
                 synced = 1;
             }
         }
@@ -109,8 +109,8 @@ void prefs_store_load(void) {
         int idx = alloc_entry("QUALITY_SETTINGS");
         if (idx >= 0) {
             g_prefs[idx].type = 'i';
-            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "1");
-            LOGI("[QUALITY] Seeded default QUALITY_SETTINGS=1 (Medium) for native Vita resolution");
+            snprintf(g_prefs[idx].val, sizeof(g_prefs[idx].val), "0");
+            LOGI("[QUALITY] Seeded default QUALITY_SETTINGS=0 (Low) for PS Vita default performance");
             synced = 1;
         }
     }

@@ -9,13 +9,30 @@ extern "C" {
 #endif
 
 void egl_shim_ensure_vgl_init(void);
+int egl_shim_obb_readahead(void);
+int egl_shim_scene_trace_ready(void);
+int egl_shim_obb_verify(void);
+int egl_shim_thread_affinity(void);
+int egl_shim_has_4th_core(void);
+int egl_shim_worker_cpu_mask(void);
+int egl_shim_audio_cpu_mask(void);
+void egl_shim_pin_main_thread(int main_tid);
 void egl_shim_boot_progress(float progress01, const char *stage, const char *detail);
 void egl_shim_toggle_perf_hud(void);
 int  egl_shim_video_enabled(void);
 int  egl_shim_get_display_width(void);
 int  egl_shim_get_display_height(void);
+int  egl_shim_unlock_full_version(void);
+int  egl_shim_unlock_all_progress(void);
+int  egl_shim_unlock_all_skills_stats(void);
+int  egl_shim_menu_is_open(void);
+void egl_shim_menu_toggle(void);
+void egl_shim_menu_handle_input(uint32_t newly_pressed);
 void *egl_shim_get_proc_address(const char *procname);
 void egl_shim_upload_video_rgba(GLuint tex_id, GLsizei w, GLsizei h, const void *rgba);
+#ifdef IMPL_TEST_HARNESS
+void egl_shim_log_vram_snap(const char *tag);
+#endif
 
 EGLDisplay egl_shim_GetDisplay(void *display_id);
 EGLBoolean egl_shim_Initialize(EGLDisplay dpy, EGLint *major, EGLint *minor);

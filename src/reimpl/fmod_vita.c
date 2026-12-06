@@ -1,6 +1,9 @@
+#include "reimpl/hang_diag.h"
 #include "reimpl/fmod_vita.h"
 #include "jni/unity_jni.h"
 #include "reimpl/logger.h"
+#include "reimpl/egl_shim.h"
+#include <psp2/kernel/cpu.h>
 
 #include <malloc.h>
 #include <math.h>
@@ -39,12 +42,14 @@ static int is_valid_vita_rate(int hz) {
 }
 
 static int fmod_audio_thread(SceSize args, void *argp) {
+    diag_register_thread();
     (void)args; (void)argp;
     typedef jint (*fmod_process_fn)(JNIEnv *, jobject, jobject);
     fmod_process_fn fn_proc = (fmod_process_fn)unity_jni_get_native("fmodProcess");
     if (!fn_proc) {
         LOGE("[AUDIO] fmodProcess native not registered!");
         g_fmod_running = 0;
+        diag_unregister_thread();
         return 0;
     }
 
@@ -93,6 +98,7 @@ static int fmod_audio_thread(SceSize args, void *argp) {
 
     LOGI("[AUDIO] FMOD Vita audio thread stopping (blocks=%u, nonzero=%u)", blocks, nonzero_blocks);
     g_fmod_running = 0;
+    diag_unregister_thread();
     return 0;
 }
 
@@ -177,9 +183,17 @@ void fmod_vita_start(jobject fmod_device_obj) {
 
     g_fmod_stop_req = 0;
     g_fmod_running = 1;
-    g_fmod_thread = sceKernelCreateThread("fmod_vita_audio", fmod_audio_thread, 0x10000100, 0x20000, 0, 0, NULL);
+    int audio_mask = egl_shim_audio_cpu_mask();
+    g_fmod_thread = sceKernelCreateThread("fmod_vita_audio", fmod_audio_thread, 0x10000100, 0x20000, 0, audio_mask, NULL);
+    if (audio_mask) LOGI("[AFFINITY] audio mask=0x%x thread=0x%x", audio_mask, (unsigned)g_fmod_thread);
     if (g_fmod_thread >= 0) {
-        sceKernelStartThread(g_fmod_thread, 0, NULL);
+        int rc = sceKernelStartThread(g_fmod_thread, 0, NULL);
+        if (rc < 0) {
+            LOGE("[AUDIO] Failed to start fmod_vita_audio: 0x%08x", (unsigned)rc);
+            sceKernelDeleteThread(g_fmod_thread);
+            g_fmod_thread = -1;
+            g_fmod_running = 0;
+        }
     } else {
         LOGE("[AUDIO] Failed to create fmod_vita_audio thread: 0x%08x", (unsigned)g_fmod_thread);
         g_fmod_running = 0;

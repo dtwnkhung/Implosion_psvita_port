@@ -39,6 +39,7 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
 | **START** | `KEYCODE_BUTTON_START` (`joystick 1 button 10`) | Pause menu |
 | **SELECT** | `KEYCODE_BUTTON_SELECT` (`joystick 1 button 11`) | Back / Pause menu |
 | **L + R + SELECT** | Loader shortcut (does not trigger Pause) | Toggle live FPS / Frame-Time / RAM HUD |
+| **L + R + START** | Loader shortcut (does not trigger Pause) | Open/close in-game **PS Vita Menu** (live toggle Unlock Full Version, Unlock All Stages/Warmechs, Unlock All Skills & Max Stats, FPS HUD, 30/60 FPS cap — auto-saved to `config.ini`) |
 | **Front Touchscreen** | Multi-touch `MotionEvent` (up to 4 pointers, 960×544) | Full touch UI & virtual controls |
 
 ---
@@ -61,39 +62,52 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
 1. **Install the VPK**:
    Install `build_vita/implosion_vita.vpk` (`Title ID: IMPL00001`) via VitaShell (PS Vita) or Vita3K (`File → Install .vpk`).
 
-2. **Extract & Statically Unpack Android v1.5.6 Assets**:
-   Implosion Android v1.5.6 uses AppGuard runtime packing on `libil2cpp.so` and `global-metadata.dat`. Run the included static unpacker against your extracted APK contents:
+2. **Prepare Game Data in One Command (`tools/prepare_data.py`)**:
+   Implosion Android v1.5.6 uses AppGuard runtime packing on `libil2cpp.so` and `global-metadata.dat`, and benefits greatly from converting the compressed OBB to a **100% STORED, 4 KB-aligned** ZIP32 archive. Run the all-in-one helper against your legally owned v1.5.6 Android files (pure Python 3 standard library):
    ```bash
-   python3 tools/unpack_appguard.py \
-     --libil2cpp path/to/extracted/lib/armeabi-v7a/libil2cpp.so \
-     --metadata  path/to/extracted/assets/bin/Data/Managed/Metadata/global-metadata.dat \
-     --out-dir   out_unpacked/
-   ```
-   Expected SHA-256 checksums of unpacked files are documented in [PATCHES.md](PATCHES.md).
+   # From separate APK + OBB files:
+   python3 tools/prepare_data.py \
+     --apk     path/to/com.rayark.implosion.apk \
+     --obb     path/to/main.200463000.com.rayark.implosion.obb \
+     --out-dir out_vita_data/ \
+     --write-config
 
-3. **Copy Game Data to `ux0:data/implosion/`**:
+   # Or directly from an .xapk archive:
+   python3 tools/prepare_data.py --xapk path/to/implosion_1.5.6.xapk --out-dir out_vita_data/ --write-config
+   ```
+   The script verifies `v1.5.6` SHA-256 checksums, unpacks `libil2cpp.so` & `global-metadata.dat`, extracts `libmain.so` / `libunity.so` / `assets/bin/`, copies `com.rayark.implosion.apk`, and repacks the OBB to 100% STORED 4 KB-aligned (~6–7 s). Check the summary (and `repack_report.txt`) for `Clean OBB (0 omitted)` / `Entries omitted: 0` to confirm your OBB is intact (see [PATCHES.md](PATCHES.md) for SHA-256 checksums).
+   *(Advanced users can still invoke `tools/unpack_appguard.py --apk-dir ... --out-dir ...` and `tools/repack_obb.py` individually.)*
+
+3. **Copy Prepared Game Data (`out_vita_data/*`) to `ux0:data/implosion/`**:
    ```text
    ux0:data/implosion/
-   ├── libmain.so                                   (from APK lib/armeabi-v7a/)
-   ├── libunity.so                                  (from APK lib/armeabi-v7a/)
-   ├── libil2cpp.so                                 (UNPACKED via tools/unpack_appguard.py)
-   ├── global-metadata.dat                          (DECRYPTED via tools/unpack_appguard.py)
-   └── main.200463000.com.rayark.implosion.obb      (from Android/obb/com.rayark.implosion/)
+   ├── libmain.so                                   (verified from APK lib/armeabi-v7a/)
+   ├── libunity.so                                  (verified from APK lib/armeabi-v7a/)
+   ├── libil2cpp.so                                 (UNPACKED via AppGuard unpacker)
+   ├── global-metadata.dat                          (DECRYPTED via AppGuard unpacker)
+   ├── com.rayark.implosion.apk                     (APK copy)
+   ├── assets/bin/                                  (extracted APK assets + decrypted metadata)
+   ├── main.200463000.com.rayark.implosion.obb      (100% STORED, 4 KB-aligned OBB)
+   └── config.ini                                   (optional; created if --write-config used)
    ```
 
 4. **Save Data, Cache & Optional Performance Config (`config.ini`)**:
-   - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini` (on a fresh install with no saved `QUALITY_SETTINGS` key, the shim seeds `i|QUALITY_SETTINGS=0` so **OPTIONS → Quality** defaults to **Low** (`628×356` via Implosion's `MatchDpi` at `285 DPI`); switching to **Medium** (`1`, `720×408` native Vita hardware scaling) in OPTIONS is persisted and never overwritten)
-   - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/` (auto-populated on first launch; subsequent launches achieve ~100% cache hit rate with ~200× faster shader loading; a boot/shader progress overlay is shown while loading/compiling)
+   - Persistent `PlayerPrefs`: `ux0:data/implosion/files/playerprefs.ini` (on a fresh install with no saved `QUALITY_SETTINGS` key, the shim seeds `i|QUALITY_SETTINGS=0` so **OPTIONS → Quality** defaults to **Low** (`840×476` 3D RT on the `960×544` display via `MatchDpi`) for higher PS Vita FPS; you can switch to **Medium** (`960×544`) in OPTIONS and your choice is persisted)
+   - Compiled GXP shader cache: `ux0:data/implosion/shader_cache/` (auto-populated on first launch; subsequent launches achieve ~100% cache hit rate with ~200× faster shader loading; a boot/shader progress overlay is shown only during boot or loading transitions and never interrupts active gameplay)
    - Boot/runtime log: `ux0:data/implosion/boot.log` (includes 2-second `[PERF]` FPS/frame-time/RAM/VRAM telemetry)
    - Optional runtime tuning file `ux0:data/implosion/config.ini` (all keys optional):
      ```ini
-     show_fps=0         # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
-     render_scale=75    # 100 = 960x544 native, 75 = 720x408 Vita HW scaler (default, -44% pixels), 67 = 640x368
-     fps_cap=0          # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
-     max_tex_dim=512    # 256..1024 max 2D UI/HUD texture dimension
-     max_3d_tex_dim=256 # 128..512 max mipmapped 3D scene texture dimension (default 256 cuts VRAM ~50%)
-     video_enabled=1    # 0 to force static menu fallback instead of SceAvPlayer
+     show_fps=0            # 1 to show live FPS/RAM HUD at launch (or toggle in-game with L+R+SELECT)
+     render_scale=100      # 100 = 960x544 native (default), 75 = 720x408 Vita HW scaler, 67 = 640x368
+     fps_cap=0             # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
+     max_tex_dim=512       # 256..1024 max 2D UI/HUD texture dimension
+     max_3d_tex_dim=512    # 128..512 max mipmapped 3D scene texture dimension
+     video_enabled=1       # 0 to force static menu fallback instead of SceAvPlayer
+     unlock_full_version=0     # 0 = off by default (0 guest hooks); 1 = enable 3 offline IAPManager* hooks for L01S07+ without Google Play Billing
+     unlock_all_progress=0     # 0 = off by default; 1 = unlock all Chapters, stages, Expert/Pilot VR & Warmechs immediately (testing/sandbox)
+     unlock_all_skills_stats=0 # 0 = off by default; 1 = max Warmech Lv30 stats + 9,999,999 Credits & unlock all ARK skills/stat chips in ARK Shop
      ```
+     All three unlock keys (`unlock_full_version`, `unlock_all_progress`, `unlock_all_skills_stats`) default to `0`, so zero guest binary hooks are installed out of the box. Because PS Vita has no Google Play Billing service to purchase or restore the full campaign offline, setting `unlock_full_version=1` unlocks the Android Trial wall past `L01S06`; `unlock_all_progress=1` opens all Chapters (`1–4`, `J`), Extra Pilot VR missions, difficulty toggles, and `Avalon`/`Crimson`/`Jonathan` immediately; and `unlock_all_skills_stats=1` maxes all unlocked Warmechs to Level 30 (max base stats) with 9,999,999 Credits and unlocks every ARK skill (Lambda) and stat module (Alpha/Beta/Gamma) in the ARK Shop with 999 inventory slots.
 
 ---
 

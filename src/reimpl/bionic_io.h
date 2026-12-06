@@ -74,6 +74,7 @@ typedef void (*bionic_obb_activity_cb_t)(uint64_t now_us);
 void bionic_io_remap_path(const char *in, char *out, size_t out_sz);
 uint64_t bionic_io_get_obb_read_bytes(void);
 void bionic_io_get_obb_stats(BionicObbIoStats *out);
+void bionic_io_resource_counts(unsigned *fds, unsigned *maps);
 void bionic_io_set_obb_activity_cb(bionic_obb_activity_cb_t cb);
 int  bionic_io_get_recent_broken_asset(char *out, size_t out_sz, uint64_t *out_us);
 

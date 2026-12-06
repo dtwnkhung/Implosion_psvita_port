@@ -78,9 +78,23 @@ void so_flush_caches(const so_module *mod) {
         kuKernelFlushCaches((void *)mod->text_base, mod->text_size);
 }
 
+static int so_read_exact(SceUID fd, SceOff off, void *dst, size_t len) {
+    if (len == 0) return 0;
+    if (sceIoLseek(fd, off, SCE_SEEK_SET) != off) return -1;
+    size_t got = 0;
+    while (got < len) {
+        SceSize chunk = (SceSize)((len - got) > (4u * 1024u * 1024u) ? (4u * 1024u * 1024u) : (len - got));
+        int rd = sceIoRead(fd, (uint8_t *)dst + got, chunk);
+        if (rd <= 0) return -2;
+        got += (size_t)rd;
+    }
+    return 0;
+}
+
 int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr) {
     (void)preferred_addr;
     memset(mod, 0, sizeof(so_module));
+    mod->reserve_blockid = -1;
 
     const char *base_name = strrchr(filename, '/');
     snprintf(mod->name_buf, sizeof(mod->name_buf), "%s", base_name ? base_name + 1 : filename);
@@ -91,48 +105,44 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
         return fd;
     }
     SceOff so_size = sceIoLseek(fd, 0, SCE_SEEK_END);
-    sceIoLseek(fd, 0, SCE_SEEK_SET);
     if (so_size <= (SceOff)sizeof(Elf32_Ehdr)) {
         sceIoClose(fd);
         LOGE("so_file_load: invalid size %lld for %s", (long long)so_size, filename);
         return -1;
     }
 
-    size_t buf_size = ALIGN_UP((size_t)so_size, PAGE_SIZE_4K);
-    SceUID so_blockid = sceKernelAllocMemBlock("so_raw_buf", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, buf_size, NULL);
-    if (so_blockid < 0) {
+    // Stream ELF headers & PT_LOAD segments directly into the final RWX MemBlock instead of
+    // holding a 27 MB temporary raw copy alongside the 28 MB image (cuts boot LPDDR peak by ~27 MB).
+    Elf32_Ehdr ehdr;
+    if (so_read_exact(fd, 0, &ehdr, sizeof(ehdr)) < 0) {
         sceIoClose(fd);
-        LOGE("so_file_load: alloc raw buf (%u B) failed: 0x%08x", (unsigned)buf_size, so_blockid);
-        return so_blockid;
-    }
-
-    void *so_data = NULL;
-    sceKernelGetMemBlockBase(so_blockid, &so_data);
-    SceOff got = 0;
-    while (got < so_size) {
-        SceSize chunk = (SceSize)((so_size - got) > (4 * 1024 * 1024) ? (4 * 1024 * 1024) : (so_size - got));
-        int rd = sceIoRead(fd, (uint8_t *)so_data + got, chunk);
-        if (rd <= 0) break;
-        got += rd;
-    }
-    sceIoClose(fd);
-    if (got != so_size) {
-        sceKernelFreeMemBlock(so_blockid);
-        LOGE("so_file_load: short read %lld/%lld for %s", (long long)got, (long long)so_size, filename);
+        LOGE("so_file_load: failed to read ELF header for %s", filename);
         return -2;
     }
-
-    Elf32_Ehdr *ehdr = (Elf32_Ehdr *)so_data;
-    if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0 || ehdr->e_machine != EM_ARM) {
-        sceKernelFreeMemBlock(so_blockid);
+    if (memcmp(ehdr.e_ident, ELFMAG, SELFMAG) != 0 || ehdr.e_machine != EM_ARM) {
+        sceIoClose(fd);
         LOGE("so_file_load: invalid ARM ELF header in %s", filename);
         return -3;
     }
+    if (ehdr.e_phnum == 0 || ehdr.e_phentsize != sizeof(Elf32_Phdr) ||
+        (SceOff)ehdr.e_phoff + (SceOff)ehdr.e_phnum * (SceOff)sizeof(Elf32_Phdr) > so_size) {
+        sceIoClose(fd);
+        LOGE("so_file_load: invalid program headers in %s", filename);
+        return -4;
+    }
 
-    Elf32_Phdr *phdr = (Elf32_Phdr *)((uintptr_t)so_data + ehdr->e_phoff);
+    size_t phdr_sz = (size_t)ehdr.e_phnum * sizeof(Elf32_Phdr);
+    Elf32_Phdr *phdr = (Elf32_Phdr *)malloc(phdr_sz);
+    if (!phdr || so_read_exact(fd, (SceOff)ehdr.e_phoff, phdr, phdr_sz) < 0) {
+        free(phdr);
+        sceIoClose(fd);
+        LOGE("so_file_load: failed to read program headers for %s", filename);
+        return -2;
+    }
+
     uintptr_t min_va = 0xffffffffu;
     uintptr_t max_va = 0;
-    for (int i = 0; i < ehdr->e_phnum; i++) {
+    for (int i = 0; i < ehdr.e_phnum; i++) {
         if (phdr[i].p_type == PT_LOAD) {
             if (phdr[i].p_vaddr < min_va) min_va = phdr[i].p_vaddr;
             uintptr_t seg_end = phdr[i].p_vaddr + phdr[i].p_memsz;
@@ -140,7 +150,8 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
         }
     }
     if (min_va >= max_va) {
-        sceKernelFreeMemBlock(so_blockid);
+        free(phdr);
+        sceIoClose(fd);
         LOGE("so_file_load: no PT_LOAD segments in %s", filename);
         return -4;
     }
@@ -156,9 +167,13 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
     if (mod->reserve_blockid >= 0)
         sceKernelGetMemBlockBase(mod->reserve_blockid, &res_ptr);
     if (mod->reserve_blockid < 0 || !res_ptr) {
-        sceKernelFreeMemBlock(so_blockid);
-        LOGE("so_file_load: sceKernelAllocMemBlock(%u B) failed: 0x%08x", (unsigned)mod->reserve_size, mod->reserve_blockid);
-        return mod->reserve_blockid < 0 ? mod->reserve_blockid : -5;
+        int err = mod->reserve_blockid < 0 ? mod->reserve_blockid : -5;
+        if (mod->reserve_blockid >= 0) sceKernelFreeMemBlock(mod->reserve_blockid);
+        mod->reserve_blockid = -1;
+        free(phdr);
+        sceIoClose(fd);
+        LOGE("so_file_load: sceKernelAllocMemBlock(%u B) failed: 0x%08x", (unsigned)mod->reserve_size, err);
+        return err;
     }
 
     mod->reserve_base = (uintptr_t)res_ptr;
@@ -172,7 +187,10 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
     if (rc < 0) {
         LOGE("so_file_load: kuKernelMemProtect RWX (%u B @ 0x%08x) failed: 0x%08x",
              (unsigned)mod->reserve_size, (unsigned)mod->reserve_base, rc);
-        sceKernelFreeMemBlock(so_blockid);
+        sceKernelFreeMemBlock(mod->reserve_blockid);
+        mod->reserve_blockid = -1;
+        free(phdr);
+        sceIoClose(fd);
         return rc;
     }
 
@@ -181,11 +199,20 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
 
     uintptr_t dyn_va = 0;
     size_t dyn_sz = 0;
-    for (int i = 0; i < ehdr->e_phnum; i++) {
+    for (int i = 0; i < ehdr.e_phnum; i++) {
         if (phdr[i].p_type == PT_LOAD) {
             uintptr_t dst = mod->load_addr + phdr[i].p_vaddr;
             if (phdr[i].p_filesz > 0) {
-                sceClibMemcpy((void *)dst, (const uint8_t *)so_data + phdr[i].p_offset, phdr[i].p_filesz);
+                if ((SceOff)phdr[i].p_offset + (SceOff)phdr[i].p_filesz > so_size ||
+                    so_read_exact(fd, (SceOff)phdr[i].p_offset, (void *)dst, phdr[i].p_filesz) < 0) {
+                    LOGE("so_file_load: failed to read PT_LOAD[%d] (%u B) for %s",
+                         i, (unsigned)phdr[i].p_filesz, filename);
+                    sceKernelFreeMemBlock(mod->reserve_blockid);
+                    mod->reserve_blockid = -1;
+                    free(phdr);
+                    sceIoClose(fd);
+                    return -2;
+                }
             }
             if ((phdr[i].p_flags & PF_X) && mod->text_base == 0) {
                 mod->text_base = dst;
@@ -203,40 +230,57 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
             mod->exidx_size = phdr[i].p_memsz;
         }
     }
+    free(phdr);
 
-    // Parse section headers if present (e.g. libmain.so, libunity.so)
-    if (ehdr->e_shnum > 0 && ehdr->e_shoff > 0 && ehdr->e_shstrndx < ehdr->e_shnum) {
-        Elf32_Shdr *shdr = (Elf32_Shdr *)((uintptr_t)so_data + ehdr->e_shoff);
-        const char *shstr = (const char *)((uintptr_t)so_data + shdr[ehdr->e_shstrndx].sh_offset);
-        for (int i = 0; i < ehdr->e_shnum; i++) {
-            const char *sname = shstr + shdr[i].sh_name;
-            uintptr_t saddr = mod->load_addr + shdr[i].sh_addr;
-            size_t ssize = shdr[i].sh_size;
-            if (strcmp(sname, ".dynamic") == 0) {
-                mod->dynamic = (Elf32_Dyn *)saddr;
-                mod->num_dynamic = (uint32_t)(ssize / sizeof(Elf32_Dyn));
-            } else if (strcmp(sname, ".dynstr") == 0) {
-                mod->dynstr = (char *)saddr;
-            } else if (strcmp(sname, ".dynsym") == 0) {
-                mod->dynsym = (Elf32_Sym *)saddr;
-                mod->num_dynsym = (uint32_t)(ssize / sizeof(Elf32_Sym));
-            } else if (strcmp(sname, ".rel.dyn") == 0) {
-                mod->reldyn = (Elf32_Rel *)saddr;
-                mod->num_reldyn = (uint32_t)(ssize / sizeof(Elf32_Rel));
-            } else if (strcmp(sname, ".rel.plt") == 0) {
-                mod->relplt = (Elf32_Rel *)saddr;
-                mod->num_relplt = (uint32_t)(ssize / sizeof(Elf32_Rel));
-            } else if (strcmp(sname, ".init_array") == 0) {
-                mod->init_array = (void (**)(void))saddr;
-                mod->num_init_array = (uint32_t)(ssize / sizeof(void *));
-            } else if (strcmp(sname, ".hash") == 0) {
-                mod->hash = (uint32_t *)saddr;
-            } else if (strcmp(sname, ".ARM.exidx") == 0) {
-                mod->exidx_base = saddr;
-                mod->exidx_size = ssize;
+    // Parse section headers if present (e.g. libmain.so, libunity.so) using small metadata reads only
+    if (ehdr.e_shnum > 0 && ehdr.e_shoff > 0 && ehdr.e_shstrndx < ehdr.e_shnum &&
+        ehdr.e_shentsize == sizeof(Elf32_Shdr) &&
+        (SceOff)ehdr.e_shoff + (SceOff)ehdr.e_shnum * (SceOff)sizeof(Elf32_Shdr) <= so_size) {
+        size_t shdr_sz = (size_t)ehdr.e_shnum * sizeof(Elf32_Shdr);
+        Elf32_Shdr *shdr = (Elf32_Shdr *)malloc(shdr_sz);
+        if (shdr && so_read_exact(fd, (SceOff)ehdr.e_shoff, shdr, shdr_sz) == 0) {
+            size_t shstr_sz = shdr[ehdr.e_shstrndx].sh_size;
+            SceOff shstr_off = (SceOff)shdr[ehdr.e_shstrndx].sh_offset;
+            if (shstr_sz > 0 && shstr_sz <= 1024u * 1024u && shstr_off + (SceOff)shstr_sz <= so_size) {
+                char *shstr = (char *)malloc(shstr_sz + 1u);
+                if (shstr && so_read_exact(fd, shstr_off, shstr, shstr_sz) == 0) {
+                    shstr[shstr_sz] = '\0';
+                    for (int i = 0; i < ehdr.e_shnum; i++) {
+                        if (shdr[i].sh_name >= shstr_sz) continue;
+                        const char *sname = shstr + shdr[i].sh_name;
+                        uintptr_t saddr = mod->load_addr + shdr[i].sh_addr;
+                        size_t ssize = shdr[i].sh_size;
+                        if (strcmp(sname, ".dynamic") == 0) {
+                            mod->dynamic = (Elf32_Dyn *)saddr;
+                            mod->num_dynamic = (uint32_t)(ssize / sizeof(Elf32_Dyn));
+                        } else if (strcmp(sname, ".dynstr") == 0) {
+                            mod->dynstr = (char *)saddr;
+                        } else if (strcmp(sname, ".dynsym") == 0) {
+                            mod->dynsym = (Elf32_Sym *)saddr;
+                            mod->num_dynsym = (uint32_t)(ssize / sizeof(Elf32_Sym));
+                        } else if (strcmp(sname, ".rel.dyn") == 0) {
+                            mod->reldyn = (Elf32_Rel *)saddr;
+                            mod->num_reldyn = (uint32_t)(ssize / sizeof(Elf32_Rel));
+                        } else if (strcmp(sname, ".rel.plt") == 0) {
+                            mod->relplt = (Elf32_Rel *)saddr;
+                            mod->num_relplt = (uint32_t)(ssize / sizeof(Elf32_Rel));
+                        } else if (strcmp(sname, ".init_array") == 0) {
+                            mod->init_array = (void (**)(void))saddr;
+                            mod->num_init_array = (uint32_t)(ssize / sizeof(void *));
+                        } else if (strcmp(sname, ".hash") == 0) {
+                            mod->hash = (uint32_t *)saddr;
+                        } else if (strcmp(sname, ".ARM.exidx") == 0) {
+                            mod->exidx_base = saddr;
+                            mod->exidx_size = ssize;
+                        }
+                    }
+                }
+                free(shstr);
             }
         }
+        free(shdr);
     }
+    sceIoClose(fd);
 
     // Fallback to PT_DYNAMIC parsing (required for sectionless unpacked libil2cpp.so)
     if (!mod->dynamic && dyn_va) {
@@ -295,8 +339,6 @@ int so_file_load(so_module *mod, const char *filename, uintptr_t preferred_addr)
         }
     }
     if (!mod->soname) mod->soname = mod->name_buf;
-
-    sceKernelFreeMemBlock(so_blockid);
 
     if (!mod->dynamic || !mod->dynstr || !mod->dynsym) {
         LOGE("so_file_load: missing dynamic tables in %s (dyn=%p str=%p sym=%p)",

@@ -1,5 +1,8 @@
 #include "reimpl/bionic_pthread.h"
 #include "reimpl/logger.h"
+#include "reimpl/egl_shim.h"
+#include "reimpl/hang_diag.h"
+#include <psp2/kernel/cpu.h>
 #include "loader/so_util.h"
 
 #include <errno.h>
@@ -52,9 +55,12 @@ static SceKernelLwMutexWork g_init_mtx;
 static volatile int g_init_mtx_ready = 0;
 
 static void lock_init_mtx(void) {
-    if (!g_init_mtx_ready) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&g_init_mtx_ready, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         sceKernelCreateLwMutex(&g_init_mtx, "bionic_pthr_init", 0, 0, NULL);
-        g_init_mtx_ready = 1;
+        __atomic_store_n(&g_init_mtx_ready, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&g_init_mtx_ready, __ATOMIC_ACQUIRE) != 2) sceKernelDelayThread(100);
     }
     sceKernelLockLwMutex(&g_init_mtx, 1, NULL);
 }
@@ -138,6 +144,22 @@ static inline vita_sem_impl *ensure_sem(bionic_sem_t *s) {
     return (vita_sem_impl *)(uintptr_t)s->value;
 }
 
+typedef struct { void *(*start)(void *); void *arg; } diag_start_arg;
+static void diag_pthread_cleanup(void *unused) { (void)unused; diag_unregister_thread(); }
+static void *diag_pthread_entry(void *opaque) {
+    diag_start_arg data = *(diag_start_arg *)opaque; free(opaque);
+    void *result;
+    int worker_mask = egl_shim_worker_cpu_mask();
+    if (worker_mask) {
+        sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), worker_mask);
+    }
+    diag_register_thread();
+    pthread_cleanup_push(diag_pthread_cleanup, NULL);
+    result = data.start(data.arg);
+    pthread_cleanup_pop(1);
+    return result;
+}
+
 int bionic_pthread_create(pthread_t *thread, const bionic_pthread_attr_t *attr, void *(*start)(void *), void *arg) {
     pthread_attr_t a;
     pthread_attr_init(&a);
@@ -148,7 +170,11 @@ int bionic_pthread_create(pthread_t *thread, const bionic_pthread_attr_t *attr, 
     if (attr && (attr->flags & BIONIC_DETACHED_FLAG)) {
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     }
-    int rc = pthread_create(thread, &a, start, arg);
+    diag_start_arg *wrapped = malloc(sizeof(*wrapped));
+    if (!wrapped) { pthread_attr_destroy(&a); return ENOMEM; }
+    wrapped->start = start; wrapped->arg = arg;
+    int rc = pthread_create(thread, &a, diag_pthread_entry, wrapped);
+    if (rc) free(wrapped);
     pthread_attr_destroy(&a);
     return rc;
 }
@@ -440,10 +466,12 @@ int bionic_sem_init(bionic_sem_t *sem, int pshared, unsigned int value) {
     (void)pshared;
     if (!sem) { errno = EINVAL; return -1; }
     vita_sem_impl *s = (vita_sem_impl *)calloc(1, sizeof(vita_sem_impl));
+    if (!s) { errno = ENOMEM; return -1; }
     s->sema = sceKernelCreateSema("bionic_sem", 0, (int)value, 0x7fffffff, NULL);
+    if (s->sema < 0) { free(s); errno = ENOMEM; return -1; }
     s->count = (int)value;
     sem->value = (uint32_t)(uintptr_t)s;
-    return (s->sema >= 0) ? 0 : -1;
+    return 0;
 }
 int bionic_sem_destroy(bionic_sem_t *sem) {
     vita_sem_impl *s = ensure_sem(sem);
