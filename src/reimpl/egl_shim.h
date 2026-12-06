@@ -25,6 +25,8 @@ int  egl_shim_get_display_height(void);
 int  egl_shim_unlock_full_version(void);
 int  egl_shim_unlock_all_progress(void);
 int  egl_shim_unlock_all_skills_stats(void);
+int  egl_shim_no_skill_cooldown(void);
+int  egl_shim_no_skill_energy(void);
 int  egl_shim_menu_is_open(void);
 void egl_shim_menu_toggle(void);
 void egl_shim_menu_handle_input(uint32_t newly_pressed);

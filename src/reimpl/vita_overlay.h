@@ -69,6 +69,8 @@ typedef struct {
     int unlock_full_version;
     int unlock_all_progress;
     int unlock_all_skills_stats;
+    int no_skill_cooldown;
+    int no_skill_energy_cost;
     int show_fps;
     int fps_cap;
     int saved_flash;

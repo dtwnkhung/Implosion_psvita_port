@@ -30,6 +30,12 @@ enum {
     RVA_ENH_CFG_COPY_ARRAY_TO_LIST         = 0x005bac04u,
     RVA_ENH_CFG_SET_AT_SLOT                = 0x005bb020u,
     RVA_ENH_BINDING_RELOAD                 = 0x005c7588u,
+    RVA_SKILL_GET_NORM_COOLDOWN            = 0x006a6c54u,
+    RVA_SKILL_HAS_ENOUGH_RAGE              = 0x006a6d10u,
+    RVA_SLOT_HAS_ENOUGH_RAGE               = 0x006a6da0u,
+    RVA_SKILL_MECANIM_PRE_UPDATE           = 0x006a7764u,
+    RVA_SKILL_MAKE_COOLDOWN                = 0x006a7b58u,
+    RVA_SLOT_USE                           = 0x006a7e18u,
     RVA_USER_PROFILE_CREATE_INITIAL        = 0x0099b8e8u,
     RVA_USER_PROFILE_ON_DESERIALIZED       = 0x0099bf00u,
     RVA_USER_PROFILE_IS_JONATHAN_UNLOCKED  = 0x0099c174u,
@@ -55,14 +61,17 @@ static so_module *g_il2cpp_mod  = NULL;
 static uintptr_t  g_il2cpp_base = 0;
 static fn_il2cpp_string_new_t g_il2cpp_string_new = NULL;
 
-static volatile int g_enable_full_version     = 0;
-static volatile int g_enable_all_progress     = 0;
-static volatile int g_enable_all_skills_stats = 0;
+static volatile int g_enable_full_version      = 0;
+static volatile int g_enable_all_progress      = 0;
+static volatile int g_enable_all_skills_stats  = 0;
+static volatile int g_enable_no_skill_cooldown = 0;
+static volatile int g_enable_no_skill_energy   = 0;
 
 static int g_iap_installed            = 0;
 static int g_profile_shared_installed = 0;
 static int g_prog_installed           = 0;
 static int g_skills_installed         = 0;
+static int g_combat_skills_installed  = 0;
 
 static void *g_active_profile = NULL;
 static void *g_maxed_profile  = NULL;
@@ -95,6 +104,12 @@ static fn_u32_4_t  g_orig_enh_currency_suff     = NULL;
 static fn_u32_4_t  g_orig_inv_overflow_0        = NULL;
 static fn_u32_4_t  g_orig_inv_overflow_1        = NULL;
 static fn_u32_4_t  g_orig_inv_overflow_type     = NULL;
+static fn_u32_4_t  g_orig_skill_get_norm_cd     = NULL;
+static fn_u32_4_t  g_orig_skill_has_enough_rage = NULL;
+static fn_u32_4_t  g_orig_slot_has_enough_rage  = NULL;
+static fn_void_4_t g_orig_skill_mecanim_pre     = NULL;
+static fn_void_4_t g_orig_skill_make_cd         = NULL;
+static fn_u32_4_t  g_orig_skill_slot_use        = NULL;
 
 // --- Group 1: Offline Full Version (IAP) ---
 static uint32_t hook_iap_get_is_full(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
@@ -648,6 +663,80 @@ static uint32_t hook_inv_overflow_type(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return g_orig_inv_overflow_type ? g_orig_inv_overflow_type(a0, a1, a2, a3) : 0u;
 }
 
+// --- Group 4: Combat Skill Trainer (No Cooldown & No Energy/Rage Cost) ---
+// NOTE: Android libil2cpp.so uses ARM softfp ABI (floats passed/returned in r0..r3),
+// while Vita C code compiles with -mfloat-abi=hard. Use uint32_t/uintptr_t in all
+// hook signatures so IEEE-754 float bits stay in r0..r3 without VFP register mismatch.
+static uint32_t hook_skill_get_norm_cd(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_no_skill_cooldown) return 0u; // IEEE-754 +0.0f in r0
+    return g_orig_skill_get_norm_cd ? g_orig_skill_get_norm_cd(a0, a1, a2, a3) : 0u;
+}
+
+static uint32_t hook_skill_has_enough_rage(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_no_skill_energy && a0) {
+        uint8_t *slots = *(uint8_t **)((uint8_t *)a0 + 0x0c); // SkillController._slots
+        uint32_t idx = (uint32_t)a1;
+        if (slots) {
+            uint32_t len = *(uint32_t *)(slots + 0x0c);
+            if (idx < len && *(void **)(slots + 0x10 + idx * 4u) != NULL) {
+                return 1u;
+            }
+        }
+        return 0u;
+    }
+    return g_orig_skill_has_enough_rage ? g_orig_skill_has_enough_rage(a0, a1, a2, a3) : 0u;
+}
+
+static uint32_t hook_slot_has_enough_rage(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_no_skill_energy) return 1u;
+    return g_orig_slot_has_enough_rage ? g_orig_slot_has_enough_rage(a0, a1, a2, a3) : 0u;
+}
+
+static void hook_skill_make_cd(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_no_skill_cooldown && a0) {
+        uint8_t *slots = (uint8_t *)a0;
+        int32_t len = *(int32_t *)(slots + 0x0c);
+        if (len > 0 && len <= 16) {
+            for (int32_t i = 0; i < len; i++) {
+                uint8_t *slot = *(uint8_t **)(slots + 0x10 + (uint32_t)i * 4u);
+                if (slot) *(float *)(slot + 0x0c) = 0.0f; // SkillSlot._timer = 0
+            }
+        }
+        return;
+    }
+    if (g_orig_skill_make_cd) g_orig_skill_make_cd(a0, a1, a2, a3);
+}
+
+static void hook_skill_mecanim_pre(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (!g_orig_skill_mecanim_pre) return;
+    uint8_t *sc = (uint8_t *)a0;
+    if (g_enable_no_skill_energy && sc) {
+        // SkillController._MecanimPreUpdate inlines `slot._skill.rageCost > this._rageValue`
+        // and never writes this._rageValue (+0x14). Temporarily raise _rageValue across the
+        // trigger check and restore exact saved value immediately afterward so HUD RA bar
+        // and live ON/OFF toggling remain completely intact.
+        float *rage_p = (float *)(sc + 0x14);
+        float saved_rage = *rage_p;
+        float max_rage = *(float *)(sc + 0x10);
+        *rage_p = (max_rage > 99.0f) ? max_rage : 99.0f;
+        g_orig_skill_mecanim_pre(a0, a1, a2, a3);
+        *rage_p = saved_rage;
+        return;
+    }
+    g_orig_skill_mecanim_pre(a0, a1, a2, a3);
+}
+
+static uint32_t hook_skill_slot_use(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    uint32_t ret = g_orig_skill_slot_use ? g_orig_skill_slot_use(a0, a1, a2, a3) : (uint32_t)a1;
+    if (g_enable_no_skill_cooldown && a0) {
+        *(float *)((uint8_t *)a0 + 0x0c) = 0.0f; // Clear SkillSlot._timer immediately
+    }
+    if (g_enable_no_skill_energy) {
+        return (uint32_t)a1; // Return original curRage bits unchanged (zero energy cost)
+    }
+    return ret;
+}
+
 static int install_arm_hook(so_module *mod, const char *name, uint32_t rva,
                             uint32_t exp0, uint32_t exp1, uintptr_t dst,
                             uintptr_t *out_tramp) {
@@ -785,41 +874,78 @@ static void ensure_hook_groups_installed(so_module *mod) {
         newly += g_skills_installed;
     }
 
+    if ((g_enable_no_skill_cooldown || g_enable_no_skill_energy) && !g_combat_skills_installed) {
+        g_combat_skills_installed += install_arm_hook(mod, "SkillController.GetNormalizedCoolDown",
+                                                      RVA_SKILL_GET_NORM_COOLDOWN, 0xe92d4830u, 0xe28db008u,
+                                                      (uintptr_t)hook_skill_get_norm_cd,
+                                                      (uintptr_t *)&g_orig_skill_get_norm_cd);
+        g_combat_skills_installed += install_arm_hook(mod, "SkillController.HasEnoughRage",
+                                                      RVA_SKILL_HAS_ENOUGH_RAGE, 0xe92d4c70u, 0xe28db010u,
+                                                      (uintptr_t)hook_skill_has_enough_rage,
+                                                      (uintptr_t *)&g_orig_skill_has_enough_rage);
+        g_combat_skills_installed += install_arm_hook(mod, "SkillSlot.HasEnoughRage",
+                                                      RVA_SLOT_HAS_ENOUGH_RAGE, 0xe92d4c10u, 0xe28db008u,
+                                                      (uintptr_t)hook_slot_has_enough_rage,
+                                                      (uintptr_t *)&g_orig_slot_has_enough_rage);
+        g_combat_skills_installed += install_arm_hook(mod, "SkillController._MecanimPreUpdate",
+                                                      RVA_SKILL_MECANIM_PRE_UPDATE, 0xe92d4ff0u, 0xe28db01cu,
+                                                      (uintptr_t)hook_skill_mecanim_pre,
+                                                      (uintptr_t *)&g_orig_skill_mecanim_pre);
+        g_combat_skills_installed += install_arm_hook(mod, "SkillController._MakeCoolDown",
+                                                      RVA_SKILL_MAKE_COOLDOWN, 0xe92d48f0u, 0xe28db010u,
+                                                      (uintptr_t)hook_skill_make_cd,
+                                                      (uintptr_t *)&g_orig_skill_make_cd);
+        g_combat_skills_installed += install_arm_hook(mod, "SkillSlot.Use",
+                                                      RVA_SLOT_USE, 0xe92d4c70u, 0xe28db010u,
+                                                      (uintptr_t)hook_skill_slot_use,
+                                                      (uintptr_t *)&g_orig_skill_slot_use);
+        newly += g_combat_skills_installed;
+    }
+
     if (newly > 0) {
-        LOGI("[UNLOCK] Installed %d/3 full-version + %d/4 shared-profile + %d/10 progress + %d/11 skills/stats hooks (base=0x%08x)",
-             g_iap_installed, g_profile_shared_installed, g_prog_installed, g_skills_installed, (unsigned)mod->load_addr);
+        LOGI("[UNLOCK] Installed %d/3 full-version + %d/4 shared-profile + %d/10 progress + %d/11 skills/stats + %d/6 combat-skill hooks (base=0x%08x)",
+             g_iap_installed, g_profile_shared_installed, g_prog_installed, g_skills_installed,
+             g_combat_skills_installed, (unsigned)mod->load_addr);
     }
 }
 
 void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
-                                 int enable_all_progress, int enable_all_skills_stats) {
+                                 int enable_all_progress, int enable_all_skills_stats,
+                                 int enable_no_skill_cooldown, int enable_no_skill_energy) {
     if (!mod || !mod->load_addr) return;
     g_il2cpp_mod  = mod;
     g_il2cpp_base = mod->load_addr;
-    g_enable_full_version     = enable_full_version ? 1 : 0;
-    g_enable_all_progress     = enable_all_progress ? 1 : 0;
-    g_enable_all_skills_stats = enable_all_skills_stats ? 1 : 0;
+    g_enable_full_version      = enable_full_version ? 1 : 0;
+    g_enable_all_progress      = enable_all_progress ? 1 : 0;
+    g_enable_all_skills_stats  = enable_all_skills_stats ? 1 : 0;
+    g_enable_no_skill_cooldown = enable_no_skill_cooldown ? 1 : 0;
+    g_enable_no_skill_energy   = enable_no_skill_energy ? 1 : 0;
 
     // Always install lightweight passive UserProfile lifecycle hooks so live toggling
     // from the L+R+START menu always has the active UserProfile pointer.
     ensure_hook_groups_installed(mod);
-    if (!g_enable_full_version && !g_enable_all_progress && !g_enable_all_skills_stats) {
-        LOGI("[UNLOCK] Runtime cheats disabled by config (unlock_full_version=0, unlock_all_progress=0, unlock_all_skills_stats=0)");
+    if (!g_enable_full_version && !g_enable_all_progress && !g_enable_all_skills_stats &&
+        !g_enable_no_skill_cooldown && !g_enable_no_skill_energy) {
+        LOGI("[UNLOCK] Runtime cheats disabled by config (all Trainer toggles OFF)");
     }
 }
 
 void il2cpp_unlock_hooks_update(int enable_full_version,
-                                int enable_all_progress, int enable_all_skills_stats) {
+                                int enable_all_progress, int enable_all_skills_stats,
+                                int enable_no_skill_cooldown, int enable_no_skill_energy) {
     int prev_skills = g_enable_all_skills_stats;
-    g_enable_full_version     = enable_full_version ? 1 : 0;
-    g_enable_all_progress     = enable_all_progress ? 1 : 0;
-    g_enable_all_skills_stats = enable_all_skills_stats ? 1 : 0;
+    g_enable_full_version      = enable_full_version ? 1 : 0;
+    g_enable_all_progress      = enable_all_progress ? 1 : 0;
+    g_enable_all_skills_stats  = enable_all_skills_stats ? 1 : 0;
+    g_enable_no_skill_cooldown = enable_no_skill_cooldown ? 1 : 0;
+    g_enable_no_skill_energy   = enable_no_skill_energy ? 1 : 0;
     if (!prev_skills && g_enable_all_skills_stats) {
-        g_maxed_profile = NULL; // trigger immediate Lv30 + Credits upgrade on next profile query
+        g_maxed_profile = NULL; // trigger immediate Lv30 + Credits + ARK upgrade on next profile query
     }
     if (g_il2cpp_mod) {
         ensure_hook_groups_installed(g_il2cpp_mod);
     }
-    LOGI("[UNLOCK] Runtime flags updated: full_version=%d all_progress=%d all_skills_stats=%d",
-         g_enable_full_version, g_enable_all_progress, g_enable_all_skills_stats);
+    LOGI("[UNLOCK] Runtime flags updated: full_version=%d all_progress=%d all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d",
+         g_enable_full_version, g_enable_all_progress, g_enable_all_skills_stats,
+         g_enable_no_skill_cooldown, g_enable_no_skill_energy);
 }

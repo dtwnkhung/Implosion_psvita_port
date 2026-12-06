@@ -816,23 +816,37 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             if (sc) {
                 void *m_ns = s_mfromname(s_cls_sc, "get_NumberOfSuperAttacks", 0);
                 void *m_hs = s_mfromname(s_cls_sc, "HasSkill", 1);
+                void *m_hr = s_mfromname(s_cls_sc, "HasEnoughRage", 1);
+                void *m_cd = s_mfromname(s_cls_sc, "GetNormalizedCoolDown", 1);
                 void *m_cr = s_mfromname(s_cls_sc, "get_CurrentRage", 0);
                 void *m_mr = s_mfromname(s_cls_sc, "get_MaxRage", 0);
                 void *r_ns = m_ns ? s_invoke(m_ns, sc, NULL, &exc) : NULL;
                 int32_t nsup = r_ns ? *(int32_t *)s_unbox(r_ns) : -1;
                 int hs[3] = {-1,-1,-1};
-                for (int k = 0; k < 3 && m_hs && k < nsup; k++) {
+                int hr[3] = {-1,-1,-1};
+                float cd[3] = {-1.0f,-1.0f,-1.0f};
+                for (int k = 0; k < 3 && k < nsup; k++) {
                     int32_t idx = k;
                     void *ak[1] = { &idx };
-                    void *rk = s_invoke(m_hs, sc, ak, &exc);
-                    hs[k] = rk ? (int)(*(uint8_t *)s_unbox(rk)) : -1;
+                    if (m_hs) {
+                        void *rk = s_invoke(m_hs, sc, ak, &exc);
+                        hs[k] = rk ? (int)(*(uint8_t *)s_unbox(rk)) : -1;
+                    }
+                    if (m_hr && hs[k] == 1) {
+                        void *rk = s_invoke(m_hr, sc, ak, &exc);
+                        hr[k] = rk ? (int)(*(uint8_t *)s_unbox(rk)) : -1;
+                    }
+                    if (m_cd && hs[k] == 1) {
+                        void *rk = s_invoke(m_cd, sc, ak, &exc);
+                        cd[k] = rk ? *(float *)s_unbox(rk) : -1.0f;
+                    }
                 }
                 void *r_cr = m_cr ? s_invoke(m_cr, sc, NULL, &exc) : NULL;
                 void *r_mr = m_mr ? s_invoke(m_mr, sc, NULL, &exc) : NULL;
                 float cr = r_cr ? *(float *)s_unbox(r_cr) : -1.0f;
                 float mr = r_mr ? *(float *)s_unbox(r_mr) : -1.0f;
-                LOGI("[PROBE:%s] SkillController slots=%d HasSkill=[%d,%d,%d] rage=%.1f/%.1f",
-                     g_pending_dump_tag, (int)nsup, hs[0], hs[1], hs[2], cr, mr);
+                LOGI("[PROBE:%s] SkillController slots=%d HasSkill=[%d,%d,%d] HasRage=[%d,%d,%d] CD=[%.2f,%.2f,%.2f] rage=%.1f/%.1f",
+                     g_pending_dump_tag, (int)nsup, hs[0], hs[1], hs[2], hr[0], hr[1], hr[2], cd[0], cd[1], cd[2], cr, mr);
             }
         }
         impl_log_flush();

@@ -101,7 +101,9 @@ int main(int argc, char *argv[]) {
     il2cpp_unlock_hooks_install(&g_mod_il2cpp,
                                 egl_shim_unlock_full_version(),
                                 egl_shim_unlock_all_progress(),
-                                egl_shim_unlock_all_skills_stats());
+                                egl_shim_unlock_all_skills_stats(),
+                                egl_shim_no_skill_cooldown(),
+                                egl_shim_no_skill_energy());
 
     unity_jni_init();
 

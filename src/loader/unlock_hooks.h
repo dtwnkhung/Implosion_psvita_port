@@ -15,13 +15,17 @@ extern "C" {
 // - enable_all_skills_stats: maxes Warmech level/base stats (Lv30) + Credits (9,999,999),
 //   unlocks all ARK skills & stat chips in the ARK Shop (bypassing quota/level/currency gates),
 //   and expands ARK inventory capacity to 999 per slot type.
+// - enable_no_skill_cooldown: removes active skill cooldown / OVERHEAT wait timer.
+// - enable_no_skill_energy: allows using active skills with 0 Rage cost (even at 0 Rage).
 void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
-                                 int enable_all_progress, int enable_all_skills_stats);
+                                 int enable_all_progress, int enable_all_skills_stats,
+                                 int enable_no_skill_cooldown, int enable_no_skill_energy);
 
 // Live runtime toggle invoked from the in-game PS Vita config menu (L+R+START).
 // Installs any newly enabled hook groups on demand and flips live enable flags immediately.
 void il2cpp_unlock_hooks_update(int enable_full_version,
-                                int enable_all_progress, int enable_all_skills_stats);
+                                int enable_all_progress, int enable_all_skills_stats,
+                                int enable_no_skill_cooldown, int enable_no_skill_energy);
 
 #ifdef __cplusplus
 }
