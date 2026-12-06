@@ -130,14 +130,20 @@ def check_vpk(vpk_path: Path, expect_attr2: int = 12):
             else:
                 tid = sfo.get("TITLE_ID", "")
                 ver = sfo.get("APP_VER", "")
+                title = sfo.get("TITLE", "")
+                stitle = sfo.get("STITLE", "")
                 attr2 = sfo.get("ATTRIBUTE2", 0)
                 if not re.match(r"^[A-Z]{4}\d{5}$", str(tid)):
                     errors.append(f"Invalid TITLE_ID: {tid!r}")
                 if not re.match(r"^\d\d\.\d\d$", str(ver)):
                     warnings.append(f"Unusual APP_VER: {ver!r}")
+                if title != "Implosion: Never Lose Hope":
+                    errors.append(f"Unexpected TITLE: {title!r} (expected 'Implosion: Never Lose Hope')")
+                if stitle != "Implosion: Never Lose Hope":
+                    errors.append(f"Unexpected STITLE: {stitle!r} (expected 'Implosion: Never Lose Hope')")
                 if expect_attr2 is not None and attr2 != expect_attr2:
                     errors.append(f"ATTRIBUTE2={attr2} (expected {expect_attr2} for +109 MiB MAIN)")
-                print(f"[OK] param.sfo TITLE_ID={tid} APP_VER={ver} ATTRIBUTE2={attr2}")
+                print(f"[OK] param.sfo TITLE_ID={tid} APP_VER={ver} ATTRIBUTE2={attr2} TITLE={title!r} STITLE={stitle!r}")
 
         png_checks = dict(REQUIRED_PNGS)
         bg_found = next((c for c in BG_PNG_CANDIDATES if c in names), None)

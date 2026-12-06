@@ -555,9 +555,9 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
     ovl_rect_grad_v(px, py, pw, 54.0f, 18, 42, 74, 255, 12, 26, 48, 255);
     ovl_rect(px, py + 54.0f, pw, 2.0f, 64, 196, 255, 220);
 
-    const char *title = "IMPLOSION VITA MENU";
-    float tw = ovl_text_width(title, 2.6f);
-    ovl_text(px + (pw - tw) * 0.5f, py + 17.0f, 2.6f, title, 232, 246, 255, 255);
+    const char *title = "IMPLOSION: NEVER LOSE HOPE";
+    float tw = ovl_text_width(title, 2.3f);
+    ovl_text(px + (pw - tw) * 0.5f, py + 18.0f, 2.3f, title, 232, 246, 255, 255);
 
     static const char *k_labels[5] = {
         "UNLOCK FULL VERSION (NO TRIAL)",

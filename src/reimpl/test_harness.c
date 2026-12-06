@@ -27,6 +27,9 @@ typedef enum {
     EV_QUIT,
     EV_LOADSCENE,
     EV_UNLOAD,
+    EV_DUMPSTATS,
+    EV_FILLRAGE,
+    EV_SAVEPROFILE,
 } EventKind;
 
 typedef enum {
@@ -49,6 +52,7 @@ typedef struct {
     uint8_t lx, ly, rx, ry;
     int32_t scene_idx;
     char name[64];
+    char extra[32];
     int done;
 } ReplayEvent;
 
@@ -60,7 +64,12 @@ static volatile int32_t g_menu_frame = -1;
 static volatile int32_t g_timeout_frame = -1;
 static volatile int32_t g_pending_scene_idx = -1;
 static volatile int32_t g_pending_unload = 0;
+static volatile int32_t g_pending_dumpstats = 0;
+static volatile int32_t g_pending_fillrage = 0;
+static volatile int32_t g_pending_saveprofile = 0;
 static char g_pending_scene_name[64];
+static char g_pending_scene_wm[32];
+static char g_pending_dump_tag[64];
 static char g_cur_stage[64] = "boot";
 
 static void write_heartbeat(const char *phase, const char *stage, uint32_t swap_idx, int done) {
@@ -206,17 +215,42 @@ void test_harness_init(void) {
         } else if (strcasecmp(cmd, "loadscene") == 0) {
             int sidx = -1;
             t3[0] = '\0';
-            if (sscanf(p, "%*s %31s %d %63s", t1, &sidx, t3) >= 2 && sidx >= 0) {
+            t4[0] = '\0';
+            if (sscanf(p, "%*s %31s %d %63s %31s", t1, &sidx, t3, t4) >= 2 && sidx >= 0) {
                 ev.kind = EV_LOADSCENE;
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
                 ev.scene_idx = sidx;
                 snprintf(ev.name, sizeof(ev.name), "%s", t3[0] ? t3 : "scene");
+                snprintf(ev.extra, sizeof(ev.extra), "%s", t4);
                 g_events[g_event_cnt++] = ev;
             }
         } else if (strcasecmp(cmd, "unload") == 0) {
             if (sscanf(p, "%*s %31s", t1) == 1) {
                 ev.kind = EV_UNLOAD;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "dumpstats") == 0) {
+            t3[0] = '\0';
+            if (sscanf(p, "%*s %31s %63s", t1, t3) >= 1) {
+                ev.kind = EV_DUMPSTATS;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                snprintf(ev.name, sizeof(ev.name), "%s", t3[0] ? t3 : "stats");
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "fillrage") == 0) {
+            if (sscanf(p, "%*s %31s", t1) == 1) {
+                ev.kind = EV_FILLRAGE;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "saveprofile") == 0) {
+            if (sscanf(p, "%*s %31s", t1) == 1) {
+                ev.kind = EV_SAVEPROFILE;
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
                 g_events[g_event_cnt++] = ev;
@@ -410,6 +444,7 @@ void test_harness_before_swap(uint32_t swap_idx) {
         } else if (ev->kind == EV_LOADSCENE && swap_idx >= f0) {
             ev->done = 1;
             snprintf(g_pending_scene_name, sizeof(g_pending_scene_name), "%s", ev->name);
+            snprintf(g_pending_scene_wm, sizeof(g_pending_scene_wm), "%s", ev->extra);
             if (strcmp(ev->name, "blank") != 0) {
                 snprintf(g_cur_stage, sizeof(g_cur_stage), "%s", ev->name);
             }
@@ -418,6 +453,16 @@ void test_harness_before_swap(uint32_t swap_idx) {
         } else if (ev->kind == EV_UNLOAD && swap_idx >= f0) {
             ev->done = 1;
             __atomic_store_n(&g_pending_unload, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_DUMPSTATS && swap_idx >= f0) {
+            ev->done = 1;
+            snprintf(g_pending_dump_tag, sizeof(g_pending_dump_tag), "%s", ev->name);
+            __atomic_store_n(&g_pending_dumpstats, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_FILLRAGE && swap_idx >= f0) {
+            ev->done = 1;
+            __atomic_store_n(&g_pending_fillrage, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_SAVEPROFILE && swap_idx >= f0) {
+            ev->done = 1;
+            __atomic_store_n(&g_pending_saveprofile, 1, __ATOMIC_RELEASE);
         } else if (ev->kind == EV_QUIT && swap_idx >= f0) {
             ev->done = 1;
             should_quit = 1;
@@ -432,10 +477,25 @@ void test_harness_before_swap(uint32_t swap_idx) {
     }
 }
 
+static void th_il2cpp_str_ascii(const void *s, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!s) return;
+    int32_t len = *(const int32_t *)((const uint8_t *)s + 0x08);
+    if (len <= 0 || len > 256) return;
+    const uint16_t *chars = (const uint16_t *)((const uint8_t *)s + 0x0c);
+    size_t n = ((size_t)len < out_sz - 1) ? (size_t)len : (out_sz - 1);
+    for (size_t i = 0; i < n; i++) out[i] = (chars[i] < 128u) ? (char)chars[i] : '?';
+    out[n] = '\0';
+}
+
 void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     int32_t do_unload = __atomic_exchange_n(&g_pending_unload, 0, __ATOMIC_ACQ_REL);
+    int32_t do_dump   = __atomic_exchange_n(&g_pending_dumpstats, 0, __ATOMIC_ACQ_REL);
+    int32_t do_rage   = __atomic_exchange_n(&g_pending_fillrage, 0, __ATOMIC_ACQ_REL);
+    int32_t do_save   = __atomic_exchange_n(&g_pending_saveprofile, 0, __ATOMIC_ACQ_REL);
     int32_t sidx = __atomic_exchange_n(&g_pending_scene_idx, -1, __ATOMIC_ACQ_REL);
-    if ((sidx < 0 && !do_unload) || !il2cpp_mod_ptr) return;
+    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save) || !il2cpp_mod_ptr) return;
 
     const so_module *il2cpp = (const so_module *)il2cpp_mod_ptr;
     typedef void *(*fn_domain_get_t)(void);
@@ -444,6 +504,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     typedef void *(*fn_asm_img_t)(void *);
     typedef void *(*fn_cls_from_name_t)(void *, const char *, const char *);
     typedef void *(*fn_cls_methods_t)(void *, void **);
+    typedef void *(*fn_cls_mfromname_t)(void *, const char *, int);
     typedef const char *(*fn_meth_name_t)(void *);
     typedef uint32_t (*fn_meth_pcnt_t)(void *);
     typedef void *(*fn_meth_param_t)(void *, uint32_t);
@@ -452,6 +513,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     typedef void *(*fn_type_get_obj_t)(void *);
     typedef void *(*fn_string_new_t)(const char *);
     typedef void *(*fn_invoke_t)(void *, void *, void **, void **);
+    typedef void *(*fn_unbox_t)(void *);
 
     static int s_resolved = 0;
     static void *s_load_scene_method = NULL;
@@ -460,6 +522,10 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_find_obj_method = NULL;
     static void *s_cls_gdm = NULL;
     static void *s_cls_gcfg = NULL;
+    static void *s_cls_udm = NULL;
+    static void *s_cls_pca = NULL;
+    static void *s_cls_wma = NULL;
+    static void *s_cls_sc  = NULL;
     static void *s_gdm_get_mission_lvl = NULL;
     static void *s_gdm_get_mission = NULL;
     static void *s_gcfg_set_mission = NULL;
@@ -467,6 +533,8 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_gcfg_set_warmech = NULL;
     static void *s_gcfg_prep_manip = NULL;
     static fn_invoke_t s_invoke = NULL;
+    static fn_unbox_t  s_unbox  = NULL;
+    static fn_cls_mfromname_t s_mfromname = NULL;
     static fn_domain_get_t s_domain_get = NULL;
     static fn_thread_attach_t s_thread_attach = NULL;
     static fn_cls_get_type_t s_cls_get_type = NULL;
@@ -480,6 +548,8 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
         s_cls_get_type  = (fn_cls_get_type_t)so_symbol((so_module *)il2cpp, "il2cpp_class_get_type");
         s_type_get_obj  = (fn_type_get_obj_t)so_symbol((so_module *)il2cpp, "il2cpp_type_get_object");
         s_string_new    = (fn_string_new_t)so_symbol((so_module *)il2cpp, "il2cpp_string_new");
+        s_unbox         = (fn_unbox_t)so_symbol((so_module *)il2cpp, "il2cpp_object_unbox");
+        s_mfromname     = (fn_cls_mfromname_t)so_symbol((so_module *)il2cpp, "il2cpp_class_get_method_from_name");
         fn_get_asms_t      fn_asms  = (fn_get_asms_t)so_symbol((so_module *)il2cpp, "il2cpp_domain_get_assemblies");
         fn_asm_img_t       fn_img   = (fn_asm_img_t)so_symbol((so_module *)il2cpp, "il2cpp_assembly_get_image");
         fn_cls_from_name_t fn_cls   = (fn_cls_from_name_t)so_symbol((so_module *)il2cpp, "il2cpp_class_from_name");
@@ -596,14 +666,177 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
                     }
                 }
             }
+            if (!s_cls_udm) s_cls_udm = fn_cls(img, "Rayark.Implosion", "UserDataManager");
+            if (!s_cls_pca) s_cls_pca = fn_cls(img, "", "PCAbility");
+            if (!s_cls_wma) s_cls_wma = fn_cls(img, "", "WarmechAbility");
+            if (!s_cls_sc)  s_cls_sc  = fn_cls(img, "Rayark.Implosion", "SkillController");
         }
-        LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p(getLvl=%p) GCfg=%p(setM=%p,setWM=%p,prep=%p)",
+        LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p GCfg=%p UDM=%p PCA=%p WMA=%p SC=%p",
              s_load_scene_method, s_unload_unused_method, s_find_obj_method,
-             s_cls_gdm, s_gdm_get_mission_lvl, s_cls_gcfg, s_gcfg_set_mission, s_gcfg_set_warmech, s_gcfg_prep_manip);
+             s_cls_gdm, s_cls_gcfg, s_cls_udm, s_cls_pca, s_cls_wma, s_cls_sc);
     }
 
     if (!s_invoke) return;
     if (s_thread_attach && s_domain_get) s_thread_attach(s_domain_get());
+
+    if (do_save && s_find_obj_method && s_cls_udm && s_cls_get_type && s_type_get_obj && s_mfromname) {
+        void *exc = NULL;
+        void *udm_t = s_type_get_obj(s_cls_get_type(s_cls_udm));
+        void *a[1] = { udm_t };
+        void *udm = s_invoke(s_find_obj_method, NULL, a, &exc);
+        void *m_save = s_mfromname(s_cls_udm, "SaveLocal", 0);
+        if (udm && m_save) {
+            exc = NULL;
+            s_invoke(m_save, udm, NULL, &exc);
+            LOGI("[PROBE] UserDataManager.SaveLocal() called exc=%p", exc);
+        } else {
+            LOGW("[PROBE] SaveLocal unavailable udm=%p m=%p", udm, m_save);
+        }
+        impl_log_flush();
+    }
+
+    if (do_rage && s_find_obj_method && s_cls_sc && s_cls_get_type && s_type_get_obj && s_mfromname && s_unbox) {
+        void *exc = NULL;
+        void *sc_t = s_type_get_obj(s_cls_get_type(s_cls_sc));
+        void *a[1] = { sc_t };
+        void *sc = s_invoke(s_find_obj_method, NULL, a, &exc);
+        void *m_getmax = s_mfromname(s_cls_sc, "get_MaxRage", 0);
+        void *m_setcur = s_mfromname(s_cls_sc, "set_CurrentRage", 1);
+        if (sc && m_getmax && m_setcur) {
+            void *box_max = s_invoke(m_getmax, sc, NULL, &exc);
+            float max_r = box_max ? *(float *)s_unbox(box_max) : 500.0f;
+            void *ar[1] = { &max_r };
+            exc = NULL;
+            s_invoke(m_setcur, sc, ar, &exc);
+            LOGI("[PROBE] SkillController.CurrentRage set to %.1f exc=%p", max_r, exc);
+        } else {
+            LOGW("[PROBE] fillrage unavailable sc=%p", sc);
+        }
+        impl_log_flush();
+    }
+
+    if (do_dump && s_find_obj_method && s_cls_get_type && s_type_get_obj && s_mfromname && s_unbox) {
+        LOGI("[PROBE:%s] === LIVE TRAINER / STATS / SKILLS DUMP (swap=%u) ===",
+             g_pending_dump_tag, (unsigned)g_cur_swap);
+        // 1. UserProfile summary
+        if (s_cls_udm) {
+            void *exc = NULL;
+            void *udm_t = s_type_get_obj(s_cls_get_type(s_cls_udm));
+            void *a[1] = { udm_t };
+            void *udm = s_invoke(s_find_obj_method, NULL, a, &exc);
+            void *m_gp = s_mfromname(s_cls_udm, "get_UserProfile", 0);
+            void *prof = (udm && m_gp) ? s_invoke(m_gp, udm, NULL, &exc) : NULL;
+            if (prof) {
+                uint8_t *warmeches = *(uint8_t **)((uint8_t *)prof + 0x1c);
+                if (warmeches) {
+                    uint8_t *items = *(uint8_t **)(warmeches + 0x08);
+                    int32_t wcnt = *(int32_t *)(warmeches + 0x0c);
+                    for (int32_t i = 0; items && i < wcnt && i < 8; i++) {
+                        uint8_t *wp = *(uint8_t **)(items + 0x10 + (uint32_t)i * 4u);
+                        if (!wp) continue;
+                        char wname[32]; th_il2cpp_str_ascii(*(void **)(wp + 0x08), wname, sizeof(wname));
+                        int32_t exp = *(int32_t *)(wp + 0x0c);
+                        int32_t lvl = *(int32_t *)(wp + 0x10);
+                        uint8_t *cfg = *(uint8_t **)(wp + 0x18);
+                        uint8_t *arr = cfg ? *(uint8_t **)(cfg + 0x08) : NULL;
+                        int32_t alen = arr ? *(int32_t *)(arr + 0x0c) : 0;
+                        char slots_buf[320]; slots_buf[0] = '\0';
+                        size_t pos = 0;
+                        for (int32_t s = 0; arr && s < alen && s < 8; s++) {
+                            char sid[64]; th_il2cpp_str_ascii(*(void **)(arr + 0x10 + (uint32_t)s * 4u), sid, sizeof(sid));
+                            pos += (size_t)snprintf(slots_buf + pos, sizeof(slots_buf) - pos, "%s%d:%s",
+                                                    s ? "," : "", (int)s, sid[0] ? sid : "<empty>");
+                            if (pos >= sizeof(slots_buf) - 1) break;
+                        }
+                        LOGI("[PROBE:%s] Profile WM[%d]=%s lv=%d exp=%d slots=[%s]",
+                             g_pending_dump_tag, (int)i, wname, (int)lvl, (int)exp, slots_buf);
+                    }
+                }
+                uint8_t *inv = *(uint8_t **)((uint8_t *)prof + 0x24);
+                uint8_t *inv_arr = inv ? *(uint8_t **)(inv + 0x08) : NULL;
+                int32_t ic[5] = {0,0,0,0,0};
+                if (inv_arr && *(int32_t *)(inv_arr + 0x0c) >= 5) {
+                    for (int st = 0; st < 5; st++) {
+                        uint8_t *cont = *(uint8_t **)(inv_arr + 0x10 + (uint32_t)st * 4u);
+                        uint8_t *lst = cont ? *(uint8_t **)(cont + 0x08) : NULL;
+                        ic[st] = lst ? *(int32_t *)(lst + 0x0c) : 0;
+                    }
+                }
+                LOGI("[PROBE:%s] Inventory counts: Lambda=%d Alpha=%d Beta=%d Gamma=%d Jonathan=%d",
+                     g_pending_dump_tag, (int)ic[0], (int)ic[1], (int)ic[2], (int)ic[3], (int)ic[4]);
+            }
+        }
+        // 2. Live gameplay PCAbility / WarmechAbility
+        if (s_cls_pca && s_cls_wma) {
+            void *exc = NULL;
+            void *pca_t = s_type_get_obj(s_cls_get_type(s_cls_pca));
+            void *a[1] = { pca_t };
+            void *pca = s_invoke(s_find_obj_method, NULL, a, &exc);
+            void *m_gwma = s_mfromname(s_cls_pca, "get_WarmechAbility", 0);
+            void *wma = (pca && m_gwma) ? s_invoke(m_gwma, pca, NULL, &exc) : NULL;
+            if (wma) {
+                char wid[32] = "?";
+                void *m_id = s_mfromname(s_cls_wma, "get_ID", 0);
+                if (m_id) th_il2cpp_str_ascii(s_invoke(m_id, wma, NULL, &exc), wid, sizeof(wid));
+                #define RD_I32(mn) ({ void *_m = s_mfromname(s_cls_wma, mn, 0); void *_r = _m ? s_invoke(_m, wma, NULL, &exc) : NULL; _r ? *(int32_t *)s_unbox(_r) : -1; })
+                #define RD_F32(mn) ({ void *_m = s_mfromname(s_cls_wma, mn, 0); void *_r = _m ? s_invoke(_m, wma, NULL, &exc) : NULL; _r ? *(float *)s_unbox(_r) : -1.0f; })
+                int32_t lv = RD_I32("get_Level");
+                int32_t dash = RD_I32("get_MaxDashCount");
+                float atk = RD_F32("get_MainWeaponDamage");
+                float base_atk = RD_F32("get_WarmechBaseAttackDamage");
+                float endur = RD_F32("get_Endurance");
+                float hp = RD_F32("get_Health");
+                float armor = RD_F32("get_Armor");
+                float shield = RD_F32("get_MaxShield");
+                float rage = RD_F32("get_MaxRage");
+                float rage_rate = RD_F32("get_RageChargeRateCoefficient");
+                float spd = RD_F32("get_GroundSpeedCoefficient");
+                float heal = RD_F32("get_HealingEffectCoefficient");
+                #undef RD_I32
+                #undef RD_F32
+                char sk_buf[96] = "";
+                void *m_sk = s_mfromname(s_cls_wma, "get_Skills", 0);
+                uint8_t *sk_arr = m_sk ? (uint8_t *)s_invoke(m_sk, wma, NULL, &exc) : NULL;
+                int32_t sk_len = sk_arr ? *(int32_t *)(sk_arr + 0x0c) : 0;
+                size_t sp = 0;
+                for (int32_t k = 0; sk_arr && k < sk_len && k < 8; k++) {
+                    int32_t sid = *(int32_t *)(sk_arr + 0x10 + (uint32_t)k * 4u);
+                    sp += (size_t)snprintf(sk_buf + sp, sizeof(sk_buf) - sp, "%s%d", k ? "," : "", (int)sid);
+                }
+                LOGI("[PROBE:%s] WarmechAbility id=%s lv=%d ATK=%.1f(base=%.1f) END=%.1f HP=%.1f ARMOR=%.1f SHIELD=%.1f RAGE=%.1f(x%.2f) DASH=%d SPD=%.2f HEAL=%.2f skills(%d)=[%s]",
+                     g_pending_dump_tag, wid, (int)lv, atk, base_atk, endur, hp, armor, shield, rage, rage_rate, (int)dash, spd, heal, (int)sk_len, sk_buf);
+            }
+        }
+        // 3. Live gameplay SkillController
+        if (s_cls_sc) {
+            void *exc = NULL;
+            void *sc_t = s_type_get_obj(s_cls_get_type(s_cls_sc));
+            void *a[1] = { sc_t };
+            void *sc = s_invoke(s_find_obj_method, NULL, a, &exc);
+            if (sc) {
+                void *m_ns = s_mfromname(s_cls_sc, "get_NumberOfSuperAttacks", 0);
+                void *m_hs = s_mfromname(s_cls_sc, "HasSkill", 1);
+                void *m_cr = s_mfromname(s_cls_sc, "get_CurrentRage", 0);
+                void *m_mr = s_mfromname(s_cls_sc, "get_MaxRage", 0);
+                void *r_ns = m_ns ? s_invoke(m_ns, sc, NULL, &exc) : NULL;
+                int32_t nsup = r_ns ? *(int32_t *)s_unbox(r_ns) : -1;
+                int hs[3] = {-1,-1,-1};
+                for (int k = 0; k < 3 && m_hs && k < nsup; k++) {
+                    int32_t idx = k;
+                    void *ak[1] = { &idx };
+                    void *rk = s_invoke(m_hs, sc, ak, &exc);
+                    hs[k] = rk ? (int)(*(uint8_t *)s_unbox(rk)) : -1;
+                }
+                void *r_cr = m_cr ? s_invoke(m_cr, sc, NULL, &exc) : NULL;
+                void *r_mr = m_mr ? s_invoke(m_mr, sc, NULL, &exc) : NULL;
+                float cr = r_cr ? *(float *)s_unbox(r_cr) : -1.0f;
+                float mr = r_mr ? *(float *)s_unbox(r_mr) : -1.0f;
+                LOGI("[PROBE:%s] SkillController slots=%d HasSkill=[%d,%d,%d] rage=%.1f/%.1f",
+                     g_pending_dump_tag, (int)nsup, hs[0], hs[1], hs[2], cr, mr);
+            }
+        }
+        impl_log_flush();
+    }
 
     if (do_unload) {
         void *exc = NULL;
@@ -644,7 +877,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
                 }
                 if (mission) {
                     void *exc_wm = NULL, *exc_sp = NULL, *exc_pm = NULL;
-                    const char *wm_id = (g_pending_scene_name[0] == 'J') ? "jonathan" : "avalon";
+                    const char *wm_id = g_pending_scene_wm[0]
+                        ? g_pending_scene_wm
+                        : ((g_pending_scene_name[0] == 'J') ? "jonathan" : "avalon");
                     if (s_gcfg_set_warmech) {
                         void *wm_str = s_string_new(wm_id);
                         void *a_wm[1] = { wm_str };

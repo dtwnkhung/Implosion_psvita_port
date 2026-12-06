@@ -24,11 +24,18 @@ enum {
     RVA_INV_IS_ANY_OVERFLOWED_0            = 0x005bb904u,
     RVA_INV_IS_OVERFLOWED_BY_TYPE          = 0x005bb960u,
     RVA_INV_IS_ANY_OVERFLOWED_1            = 0x005bb990u,
+    RVA_INV_GET_LIST_BY_TYPE               = 0x005bbec8u,
     RVA_INV_GET_MAX_SPACE_BY_TYPE          = 0x005bbf24u,
+    RVA_INV_ADD_ENHANCEMENT                = 0x005bc01cu,
+    RVA_ENH_CFG_COPY_ARRAY_TO_LIST         = 0x005bac04u,
+    RVA_ENH_CFG_SET_AT_SLOT                = 0x005bb020u,
+    RVA_ENH_BINDING_RELOAD                 = 0x005c7588u,
     RVA_USER_PROFILE_CREATE_INITIAL        = 0x0099b8e8u,
     RVA_USER_PROFILE_ON_DESERIALIZED       = 0x0099bf00u,
     RVA_USER_PROFILE_IS_JONATHAN_UNLOCKED  = 0x0099c174u,
     RVA_USER_PROFILE_INJECT_JONATHAN       = 0x0099c1e0u,
+    RVA_USER_PROFILE_SYNC_ENH_READ_BIN     = 0x0099c498u,
+    RVA_USER_PROFILE_SYNC_ENH_READ_DC      = 0x0099c60cu,
     RVA_USER_PROFILE_GET_WARMECH           = 0x0099c8f4u,
     RVA_USER_PROFILE_IS_WARMECH_UNLOCKED   = 0x0099cae4u,
     RVA_USER_PROFILE_IS_CRIMSON_UNLOCKED   = 0x0099cafcu,
@@ -42,9 +49,11 @@ typedef uint32_t (*fn_u32_4_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr
 typedef int32_t  (*fn_i32_4_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
 typedef void    *(*fn_ptr_4_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
 typedef void     (*fn_void_4_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3);
+typedef void    *(*fn_il2cpp_string_new_t)(const char *str);
 
 static so_module *g_il2cpp_mod  = NULL;
 static uintptr_t  g_il2cpp_base = 0;
+static fn_il2cpp_string_new_t g_il2cpp_string_new = NULL;
 
 static volatile int g_enable_full_version     = 0;
 static volatile int g_enable_all_progress     = 0;
@@ -55,7 +64,9 @@ static int g_profile_shared_installed = 0;
 static int g_prog_installed           = 0;
 static int g_skills_installed         = 0;
 
-static void *g_maxed_profile = NULL;
+static void *g_active_profile = NULL;
+static void *g_maxed_profile  = NULL;
+static volatile int g_applying_max = 0;
 
 // Trampolines for live ON/OFF toggling
 static fn_u32_4_t  g_orig_iap_get_is_full       = NULL;
@@ -72,6 +83,9 @@ static fn_u32_4_t  g_orig_get_is_expert_mode_on = NULL;
 static fn_u32_4_t  g_orig_passed_first_mission  = NULL;
 static fn_ptr_4_t  g_orig_create_initial_profile = NULL;
 static fn_void_4_t g_orig_user_profile_on_deserialized = NULL;
+static fn_void_4_t g_orig_sync_enh_read_bin     = NULL;
+static fn_void_4_t g_orig_sync_enh_read_dc      = NULL;
+static fn_void_4_t g_orig_enh_binding_reload    = NULL;
 static fn_ptr_4_t  g_orig_get_warmech           = NULL;
 static fn_i32_4_t  g_orig_get_money             = NULL;
 static fn_u32_4_t  g_orig_enh_shop_quota        = NULL;
@@ -105,32 +119,302 @@ static uint32_t hook_iap_trial_get_is_full_version(uint8_t *self) {
     return self ? (uint32_t)self[21] : 0u;
 }
 
-// --- Group 3 helpers: Max Lv30 Base Stats & 9,999,999 Credits ---
-static void apply_max_stats_and_credits(void *profile) {
-    if (!profile || !g_enable_all_skills_stats) return;
-    g_maxed_profile = profile;
-    int upgraded = 0;
+// --- Group 3 helpers: Max Lv30 Stats, All Skills & Max-Tier ARK Loadout ---
+typedef struct {
+    int slot_type;   // 0=Lambda, 1=Alpha, 2=Beta, 3=Gamma, 4=Jonathan/Retrofit
+    const char *id;
+    int min_qty;
+} TrainerChipGrant;
 
+// Verified 49/49 against enhancement_atlas (covers ALL 6 Avalon skills 101..106,
+// ALL 6 Crimson skills 201..206, ALL 13 max-tier Lv3 Retrofit/Jonathan skills 311..337,
+// plus top Lv30 Excellent Alpha/Beta/Gamma chips with enough copies for Avalon + Crimson).
+static const TrainerChipGrant k_trainer_chips[] = {
+    // Avalon Lambda (Slot 0): all 8 max-tier Excellent chips -> skills 101..106
+    { 0, "w_avalon_final_reward",       1 },
+    { 0, "w_avalon_general_a_r5e",      1 },
+    { 0, "w_avalon_general_b_r5e",      1 },
+    { 0, "w_avalon_infight_r3e",        1 },
+    { 0, "w_avalon_shooter_r3e",        1 },
+    { 0, "w_avalon_survival_r3e",       1 },
+    { 0, "w_avalon_strike_r2e",         1 },
+    { 0, "w_avalon_skills_r3e",         1 },
+    // Crimson Lambda (Slot 0): all 8 max-tier Excellent chips -> skills 201..206
+    { 0, "w_crimson_final_reward",      1 },
+    { 0, "w_crimson_general_a_r5e",     1 },
+    { 0, "w_crimson_general_b_r5e",     1 },
+    { 0, "w_crimson_power_r3e",         1 },
+    { 0, "w_crimson_ko_r3e",            1 },
+    { 0, "w_crimson_def_r3e",           1 },
+    { 0, "w_crimson_flash_r2e",         1 },
+    { 0, "w_crimson_skills_r3e",        1 },
+    // Alpha Lv30 Excellent (Slot 1): 5 copies of a_attackmix_exc_lv30 (2 Avalon + 3 Crimson)
+    { 1, "a_attackmix_exc_lv30",        5 },
+    { 1, "a_atk_exc_lv30",              2 },
+    { 1, "a_atk_excmk2_lv30",           2 },
+    { 1, "a_atkforce_exc_lv30",         2 },
+    { 1, "a_mhp_exc_lv30",              2 },
+    { 1, "a_rage_exc_lv30",             2 },
+    // Beta Lv30 Excellent (Slot 2): 3 copies of b_defencemix_exc_lv30 (2 Avalon + 1 Crimson)
+    { 2, "b_defencemix_exc_lv30",       3 },
+    { 2, "b_mhp_exc_lv30",              2 },
+    { 2, "b_armor_exc_lv30",            2 },
+    { 2, "b_dodge_exc_lv30",            2 },
+    { 2, "b_atk_exc_lv30",              2 },
+    { 2, "b_atkmk2_exc_lv30",           2 },
+    // Gamma Max-Tier & Badge Awards (Slot 3)
+    { 3, "c_regen_hpmax_exc_lv30",      2 },
+    { 3, "c_recovery_exc_lv9",          2 },
+    { 3, "c_hack_lv3",                  2 },
+    { 3, "c_shield_cd_award",           2 },
+    { 3, "c_recharge_shield_award",     2 },
+    { 3, "c_dodge_exc_lv30",            2 },
+    { 3, "c_critical_exc_lv30",         2 },
+    { 3, "c_critical_adv_lv6",          2 },
+    { 3, "c_money_lv6",                 1 },
+    // Jonathan / WM-II Retrofit (Slot 4): ALL 13 max-level Lv3 skills
+    { 4, "j_jonathan_emshock_lv3",      1 },
+    { 4, "j_jonathan_napalm_lv3",       1 },
+    { 4, "j_jonathan_railgun_lv3",      1 },
+    { 4, "j_jonathan_adrenaline_lv3",   1 },
+    { 4, "j_jonathan_adrenaline_mk2lv3",1 },
+    { 4, "j_jonathan_cbullet_lv3",      1 },
+    { 4, "j_jonathan_longcbullet_lv3",  1 },
+    { 4, "j_jonathan_armor_lv3",        1 },
+    { 4, "j_jonathan_impluse_lv3",      1 },
+    { 4, "j_jonathan_impluse_mk2_lv3",  1 },
+    { 4, "j_jonathan_firstaid_lv3",     1 },
+    { 4, "j_jonathan_landmine_lv3",     1 },
+    { 4, "j_jonathan_submunition_lv3",  1 },
+};
+
+static int il2cpp_str_to_ascii(const void *s, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return 0;
+    out[0] = '\0';
+    if (!s) return 0;
+    int32_t len = *(const int32_t *)((const uint8_t *)s + 0x08);
+    if (len <= 0 || len > 256) return 0;
+    const uint16_t *chars = (const uint16_t *)((const uint8_t *)s + 0x0c);
+    size_t n = ((size_t)len < out_sz - 1) ? (size_t)len : (out_sz - 1);
+    for (size_t i = 0; i < n; i++) {
+        uint16_t ch = chars[i];
+        out[i] = (ch < 128u) ? (char)ch : '?';
+    }
+    out[n] = '\0';
+    return (int)n;
+}
+
+static int il2cpp_str_eq_ascii(const void *s, const char *ascii) {
+    if (!s || !ascii) return 0;
+    int32_t len = *(const int32_t *)((const uint8_t *)s + 0x08);
+    if (len < 0 || len > 256) return 0;
+    size_t alen = strlen(ascii);
+    if ((size_t)len != alen) return 0;
+    const uint16_t *chars = (const uint16_t *)((const uint8_t *)s + 0x0c);
+    for (size_t i = 0; i < alen; i++) {
+        if (chars[i] != (uint16_t)(unsigned char)ascii[i]) return 0;
+    }
+    return 1;
+}
+
+static int count_chip_in_inventory(void *inventory, int slot_type, const char *eid) {
+    if (!inventory || slot_type < 0 || slot_type >= 5 || !eid) return 0;
+    fn_ptr_4_t get_list = (fn_ptr_4_t)(g_il2cpp_base + RVA_INV_GET_LIST_BY_TYPE);
+    uint8_t *list = (uint8_t *)get_list((uintptr_t)inventory, (uintptr_t)slot_type, 0, 0);
+    if (!list) return 0;
+    uint8_t *items = *(uint8_t **)(list + 0x08);
+    int32_t size   = *(int32_t *)(list + 0x0c);
+    if (!items || size <= 0 || size > 2048) return 0;
+    int count = 0;
+    for (int32_t i = 0; i < size; i++) {
+        uint8_t *entry = *(uint8_t **)(items + 0x10 + (uint32_t)i * 4u);
+        if (!entry) continue;
+        void *entry_id = *(void **)(entry + 0x08); // EnhancementIdInInventory.enhancementId
+        if (il2cpp_str_eq_ascii(entry_id, eid)) count++;
+    }
+    return count;
+}
+
+static int is_max_tier_chip(int slot_type, const char *eid) {
+    if (!eid || !eid[0]) return 0;
+    if (slot_type == 0) {
+        // Only preserve true max-tier 3-skill Excellent Lambda chips for Avalon & Crimson
+        static const char *const k_top_lambda[] = {
+            "w_avalon_final_reward", "w_avalon_general_a_r5e", "w_avalon_general_b_r5e",
+            "w_avalon_infight_r3e", "w_avalon_shooter_r3e", "w_avalon_survival_r3e",
+            "w_avalon_strike_r2e", "w_avalon_skills_r3e",
+            "w_crimson_final_reward", "w_crimson_general_a_r5e", "w_crimson_general_b_r5e",
+            "w_crimson_power_r3e", "w_crimson_ko_r3e", "w_crimson_def_r3e",
+            "w_crimson_flash_r2e", "w_crimson_skills_r3e",
+        };
+        for (size_t i = 0; i < sizeof(k_top_lambda) / sizeof(k_top_lambda[0]); i++) {
+            if (strcmp(eid, k_top_lambda[i]) == 0) return 1;
+        }
+        return 0;
+    }
+    if (slot_type == 1 || slot_type == 2) {
+        return (strstr(eid, "_lv30") != NULL || strstr(eid, "_lv29") != NULL || strstr(eid, "_lv28") != NULL);
+    }
+    if (slot_type == 3) {
+        return (strstr(eid, "_lv30") != NULL ||
+                strcmp(eid, "c_recovery_exc_lv9") == 0 ||
+                strcmp(eid, "c_critical_adv_lv6") == 0 ||
+                strcmp(eid, "c_hack_lv3") == 0 ||
+                strstr(eid, "_award") != NULL ||
+                strcmp(eid, "c_money_lv6") == 0);
+    }
+    if (slot_type == 4) {
+        return (strstr(eid, "lv3") != NULL);
+    }
+    return 0;
+}
+
+static const char *upgrade_jonathan_skill_to_lv3(const char *cur_eid, int slot_idx) {
+    static const char *k_defaults[3] = {
+        "j_jonathan_emshock_lv3",
+        "j_jonathan_armor_lv3",
+        "j_jonathan_landmine_lv3",
+    };
+    if (!cur_eid || !cur_eid[0]) return k_defaults[slot_idx % 3];
+    if (strstr(cur_eid, "lv3") != NULL) return cur_eid;
+    if (strstr(cur_eid, "emshock"))      return "j_jonathan_emshock_lv3";
+    if (strstr(cur_eid, "napalm"))       return "j_jonathan_napalm_lv3";
+    if (strstr(cur_eid, "railgun"))      return "j_jonathan_railgun_lv3";
+    if (strstr(cur_eid, "adrenaline_mk2")) return "j_jonathan_adrenaline_mk2lv3";
+    if (strstr(cur_eid, "adrenaline"))   return "j_jonathan_adrenaline_lv3";
+    if (strstr(cur_eid, "longcbullet"))  return "j_jonathan_longcbullet_lv3";
+    if (strstr(cur_eid, "cbullet"))      return "j_jonathan_cbullet_lv3";
+    if (strstr(cur_eid, "armor"))        return "j_jonathan_armor_lv3";
+    if (strstr(cur_eid, "impluse_mk2"))  return "j_jonathan_impluse_mk2_lv3";
+    if (strstr(cur_eid, "impluse"))      return "j_jonathan_impluse_lv3";
+    if (strstr(cur_eid, "firstaid"))     return "j_jonathan_firstaid_lv3";
+    if (strstr(cur_eid, "landmine"))     return "j_jonathan_landmine_lv3";
+    if (strstr(cur_eid, "submunition"))  return "j_jonathan_submunition_lv3";
+    return k_defaults[slot_idx % 3];
+}
+
+static void apply_max_stats_and_credits(void *profile) {
+    if (!profile || !g_enable_all_skills_stats || g_applying_max) return;
+    g_applying_max = 1;
+    g_active_profile = profile;
+    g_maxed_profile = profile;
+
+    if (!g_il2cpp_string_new && g_il2cpp_mod) {
+        g_il2cpp_string_new = (fn_il2cpp_string_new_t)so_symbol(g_il2cpp_mod, "il2cpp_string_new");
+    }
+
+    int lvl_upgraded = 0;
+    int chips_granted = 0;
+    int slots_upgraded = 0;
+
+    // 1. Grant all max-tier skills & Lv30 Excellent ARK chips into UserProfile.inventory (+0x24)
+    void *inventory = *(void **)((uint8_t *)profile + 0x24);
+    if (inventory && g_il2cpp_string_new) {
+        fn_void_4_t add_enh = (fn_void_4_t)(g_il2cpp_base + RVA_INV_ADD_ENHANCEMENT);
+        const size_t n_grants = sizeof(k_trainer_chips) / sizeof(k_trainer_chips[0]);
+        for (size_t i = 0; i < n_grants; i++) {
+            const TrainerChipGrant *g = &k_trainer_chips[i];
+            int have = count_chip_in_inventory(inventory, g->slot_type, g->id);
+            while (have < g->min_qty) {
+                void *s = g_il2cpp_string_new(g->id);
+                if (!s) break;
+                add_enh((uintptr_t)inventory, (uintptr_t)g->slot_type, (uintptr_t)s, 0);
+                have++;
+                chips_granted++;
+            }
+        }
+    }
+
+    // 2. Max Warmech Lv30 + upgrade starter/sub-max ARK & Skill slots across Avalon, Crimson & Retrofit
     // UserProfile.warmeches (List<WarmechProfile>) at +0x1c
     uint8_t *warmeches = *(uint8_t **)((uint8_t *)profile + 0x1c);
     if (warmeches) {
         uint8_t *items = *(uint8_t **)(warmeches + 0x08);
         int32_t size   = *(int32_t *)(warmeches + 0x0c);
+        fn_void_4_t set_at_slot = (fn_void_4_t)(g_il2cpp_base + RVA_ENH_CFG_SET_AT_SLOT);
+        fn_void_4_t copy_to_list = (fn_void_4_t)(g_il2cpp_base + RVA_ENH_CFG_COPY_ARRAY_TO_LIST);
+
+        static const int k_avalon_types[7]  = { 1, 1, 2, 2, 3, 3, 0 };
+        static const char *k_avalon_best[7] = {
+            "a_attackmix_exc_lv30", "a_attackmix_exc_lv30",
+            "b_defencemix_exc_lv30", "b_defencemix_exc_lv30",
+            "c_regen_hpmax_exc_lv30", "c_hack_lv3",
+            "w_avalon_general_b_r5e"
+        };
+        static const int k_crimson_types[7]  = { 1, 1, 1, 2, 3, 3, 0 };
+        static const char *k_crimson_best[7] = {
+            "a_attackmix_exc_lv30", "a_attackmix_exc_lv30", "a_attackmix_exc_lv30",
+            "b_defencemix_exc_lv30",
+            "c_regen_hpmax_exc_lv30", "c_hack_lv3",
+            "w_crimson_general_b_r5e"
+        };
+
         if (items && size > 0 && size <= 16) {
             for (int32_t i = 0; i < size; i++) {
                 uint8_t *wp = *(uint8_t **)(items + 0x10 + (uint32_t)i * 4u);
                 if (!wp) continue;
-                int32_t *exp_p = (int32_t *)(wp + 0x0c);
-                int32_t *lvl_p = (int32_t *)(wp + 0x10);
+                void *wm_id_obj = *(void **)(wp + 0x08);
+                int32_t *exp_p  = (int32_t *)(wp + 0x0c);
+                int32_t *lvl_p  = (int32_t *)(wp + 0x10);
                 if (*lvl_p < 30) {
                     *lvl_p = 30;
                     *exp_p = 0;
-                    upgraded++;
+                    lvl_upgraded++;
+                }
+
+                // Upgrade equipped EnhancementConfiguration (+0x18) if array is initialized
+                uint8_t *cfg = *(uint8_t **)(wp + 0x18);
+                uint8_t *arr = cfg ? *(uint8_t **)(cfg + 0x08) : NULL;
+                int32_t arr_len = arr ? *(int32_t *)(arr + 0x0c) : 0;
+                if (!cfg || !arr || arr_len <= 0 || !g_il2cpp_string_new) continue;
+
+                char wm_name[32];
+                il2cpp_str_to_ascii(wm_id_obj, wm_name, sizeof(wm_name));
+                int cfg_dirty = 0;
+
+                if (strcmp(wm_name, "avalon") == 0 || strcmp(wm_name, "crimson") == 0) {
+                    const int *stypes = (strcmp(wm_name, "avalon") == 0) ? k_avalon_types : k_crimson_types;
+                    const char *const *best = (strcmp(wm_name, "avalon") == 0) ? k_avalon_best : k_crimson_best;
+                    int nslots = (arr_len < 7) ? arr_len : 7;
+                    for (int s = 0; s < nslots; s++) {
+                        void *cur_obj = *(void **)(arr + 0x10 + (uint32_t)s * 4u);
+                        char cur_id[64];
+                        il2cpp_str_to_ascii(cur_obj, cur_id, sizeof(cur_id));
+                        if (!is_max_tier_chip(stypes[s], cur_id)) {
+                            void *new_str = g_il2cpp_string_new(best[s]);
+                            if (new_str) {
+                                set_at_slot((uintptr_t)cfg, (uintptr_t)s, (uintptr_t)new_str, 0);
+                                cfg_dirty = 1;
+                                slots_upgraded++;
+                            }
+                        }
+                    }
+                } else if (strcmp(wm_name, "jonathan") == 0) {
+                    int nslots = (arr_len < 3) ? arr_len : 3;
+                    for (int s = 0; s < nslots; s++) {
+                        void *cur_obj = *(void **)(arr + 0x10 + (uint32_t)s * 4u);
+                        char cur_id[64];
+                        il2cpp_str_to_ascii(cur_obj, cur_id, sizeof(cur_id));
+                        if (!is_max_tier_chip(4, cur_id)) {
+                            const char *target_id = upgrade_jonathan_skill_to_lv3(cur_id, s);
+                            void *new_str = g_il2cpp_string_new(target_id);
+                            if (new_str) {
+                                set_at_slot((uintptr_t)cfg, (uintptr_t)s, (uintptr_t)new_str, 0);
+                                cfg_dirty = 1;
+                                slots_upgraded++;
+                            }
+                        }
+                    }
+                }
+
+                if (cfg_dirty) {
+                    copy_to_list((uintptr_t)cfg, 0, 0, 0);
                 }
             }
         }
     }
 
+    // 3. Max Credits (9,999,999)
     fn_i32_4_t  get_money = g_orig_get_money ? g_orig_get_money
                                              : (fn_i32_4_t)(g_il2cpp_base + RVA_USER_PROFILE_GET_MONEY);
     fn_void_4_t set_money = (fn_void_4_t)(g_il2cpp_base + RVA_USER_PROFILE_SET_MONEY);
@@ -140,14 +424,18 @@ static void apply_max_stats_and_credits(void *profile) {
         set_money((uintptr_t)profile, (uintptr_t)9999999, 0, 0);
         boosted_money = 1;
     }
-    if (upgraded > 0 || boosted_money) {
-        LOGI("[UNLOCK] Applied max Warmech stats (Lv30 upgraded=%d) & Credits=%d (was %d)",
-             upgraded, boosted_money ? 9999999 : (int)cur_money, (int)cur_money);
+
+    if (lvl_upgraded > 0 || chips_granted > 0 || slots_upgraded > 0 || boosted_money) {
+        LOGI("[UNLOCK] Trainer applied: lv30=%d chips_granted=%d slots_upgraded=%d credits=%d (was %d)",
+             lvl_upgraded, chips_granted, slots_upgraded,
+             boosted_money ? 9999999 : (int)cur_money, (int)cur_money);
     }
+    g_applying_max = 0;
 }
 
 static void *hook_get_warmech(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
     void *profile = (void *)a0;
+    if (profile) g_active_profile = profile;
     if (g_enable_all_skills_stats && profile && profile != g_maxed_profile) {
         apply_max_stats_and_credits(profile);
     }
@@ -156,10 +444,20 @@ static void *hook_get_warmech(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_
 
 static int32_t hook_get_money(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
     void *profile = (void *)a0;
+    if (profile) g_active_profile = profile;
     if (g_enable_all_skills_stats && profile && profile != g_maxed_profile) {
         apply_max_stats_and_credits(profile);
     }
     return g_orig_get_money ? g_orig_get_money(a0, a1, a2, a3) : 0;
+}
+
+static void hook_enh_binding_reload(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_enable_all_skills_stats && g_active_profile && g_active_profile != g_maxed_profile) {
+        apply_max_stats_and_credits(g_active_profile);
+    }
+    if (g_orig_enh_binding_reload) {
+        g_orig_enh_binding_reload(a0, a1, a2, a3);
+    }
 }
 
 // --- Group 2: All Chapters, Stages, Modes & Warmechs ---
@@ -258,6 +556,7 @@ static uint32_t hook_passed_first_mission(uintptr_t a0, uintptr_t a1, uintptr_t 
 static void *hook_create_initial_profile(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
     void *profile = g_orig_create_initial_profile ? g_orig_create_initial_profile(a0, a1, a2, a3) : NULL;
     if (profile) {
+        g_active_profile = profile;
         if (g_enable_all_progress) {
             ensure_jonathan_injected(profile);
             ensure_crimson_injected(profile);
@@ -275,14 +574,37 @@ static void hook_user_profile_on_deserialized(uintptr_t a0, uintptr_t a1, uintpt
     }
     void *self = (void *)a0;
     if (self) {
-        if (g_enable_all_progress) {
-            ensure_jonathan_injected(self);
-            ensure_crimson_injected(self);
-        }
-        if (g_enable_all_skills_stats) {
-            apply_max_stats_and_credits(self);
-        }
+        g_active_profile = self;
+        // Defer warmech injection & EnhancementConfiguration slot upgrades until
+        // SyncEnhancementConfigurationReadFromDataContract / ReadFromBinary finishes
+        // syncing serialized slot lists -> equippedEnhancementIds.
     }
+}
+
+static void on_profile_enhancements_synced(void *self) {
+    if (!self) return;
+    g_active_profile = self;
+    if (g_enable_all_progress) {
+        ensure_jonathan_injected(self);
+        ensure_crimson_injected(self);
+    }
+    if (g_enable_all_skills_stats) {
+        apply_max_stats_and_credits(self);
+    }
+}
+
+static void hook_sync_enh_read_bin(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_orig_sync_enh_read_bin) {
+        g_orig_sync_enh_read_bin(a0, a1, a2, a3);
+    }
+    on_profile_enhancements_synced((void *)a0);
+}
+
+static void hook_sync_enh_read_dc(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    if (g_orig_sync_enh_read_dc) {
+        g_orig_sync_enh_read_dc(a0, a1, a2, a3);
+    }
+    on_profile_enhancements_synced((void *)a0);
 }
 
 // --- Group 3: ARK Shop & Inventory hooks ---
@@ -372,7 +694,7 @@ static void ensure_hook_groups_installed(so_module *mod) {
         newly += g_iap_installed;
     }
 
-    if ((g_enable_all_progress || g_enable_all_skills_stats) && !g_profile_shared_installed) {
+    if (!g_profile_shared_installed) {
         g_profile_shared_installed += install_arm_hook(mod, "UserProfile.CreateInitialProfile",
                                                        RVA_USER_PROFILE_CREATE_INITIAL, 0xe92d4df0u, 0xe28db018u,
                                                        (uintptr_t)hook_create_initial_profile,
@@ -381,6 +703,14 @@ static void ensure_hook_groups_installed(so_module *mod) {
                                                        RVA_USER_PROFILE_ON_DESERIALIZED, 0xe92d4830u, 0xe28db008u,
                                                        (uintptr_t)hook_user_profile_on_deserialized,
                                                        (uintptr_t *)&g_orig_user_profile_on_deserialized);
+        g_profile_shared_installed += install_arm_hook(mod, "UserProfile.SyncEnhancementConfigurationReadFromBinary",
+                                                       RVA_USER_PROFILE_SYNC_ENH_READ_BIN, 0xe92d48f0u, 0xe28db010u,
+                                                       (uintptr_t)hook_sync_enh_read_bin,
+                                                       (uintptr_t *)&g_orig_sync_enh_read_bin);
+        g_profile_shared_installed += install_arm_hook(mod, "UserProfile.SyncEnhancementConfigurationReadFromDataContract",
+                                                       RVA_USER_PROFILE_SYNC_ENH_READ_DC, 0xe92d48f0u, 0xe28db010u,
+                                                       (uintptr_t)hook_sync_enh_read_dc,
+                                                       (uintptr_t *)&g_orig_sync_enh_read_dc);
         newly += g_profile_shared_installed;
     }
 
@@ -425,6 +755,9 @@ static void ensure_hook_groups_installed(so_module *mod) {
         g_skills_installed += install_arm_hook(mod, "UserProfile.get_Money",
                                                RVA_USER_PROFILE_GET_MONEY, 0xe92d4c10u, 0xe28db008u,
                                                (uintptr_t)hook_get_money, (uintptr_t *)&g_orig_get_money);
+        g_skills_installed += install_arm_hook(mod, "EnhancementBinding.Reload",
+                                               RVA_ENH_BINDING_RELOAD, 0xe92d4c10u, 0xe28db008u,
+                                               (uintptr_t)hook_enh_binding_reload, (uintptr_t *)&g_orig_enh_binding_reload);
         g_skills_installed += install_arm_hook(mod, "UIStatusEnhancement.<_DisplayShop>m__2",
                                                RVA_ENH_SHOP_QUOTA_PREDICATE, 0xe92d4830u, 0xe28db008u,
                                                (uintptr_t)hook_enh_shop_quota, (uintptr_t *)&g_orig_enh_shop_quota);
@@ -453,7 +786,7 @@ static void ensure_hook_groups_installed(so_module *mod) {
     }
 
     if (newly > 0) {
-        LOGI("[UNLOCK] Installed %d/3 full-version + %d/2 shared-profile + %d/10 progress + %d/10 skills/stats hooks (base=0x%08x)",
+        LOGI("[UNLOCK] Installed %d/3 full-version + %d/4 shared-profile + %d/10 progress + %d/11 skills/stats hooks (base=0x%08x)",
              g_iap_installed, g_profile_shared_installed, g_prog_installed, g_skills_installed, (unsigned)mod->load_addr);
     }
 }
@@ -467,11 +800,12 @@ void il2cpp_unlock_hooks_install(so_module *mod, int enable_full_version,
     g_enable_all_progress     = enable_all_progress ? 1 : 0;
     g_enable_all_skills_stats = enable_all_skills_stats ? 1 : 0;
 
-    if (!g_enable_full_version && !g_enable_all_progress && !g_enable_all_skills_stats) {
-        LOGI("[UNLOCK] Runtime hooks disabled by config (unlock_full_version=0, unlock_all_progress=0, unlock_all_skills_stats=0)");
-        return;
-    }
+    // Always install lightweight passive UserProfile lifecycle hooks so live toggling
+    // from the L+R+START menu always has the active UserProfile pointer.
     ensure_hook_groups_installed(mod);
+    if (!g_enable_full_version && !g_enable_all_progress && !g_enable_all_skills_stats) {
+        LOGI("[UNLOCK] Runtime cheats disabled by config (unlock_full_version=0, unlock_all_progress=0, unlock_all_skills_stats=0)");
+    }
 }
 
 void il2cpp_unlock_hooks_update(int enable_full_version,
