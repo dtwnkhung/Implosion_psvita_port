@@ -25,31 +25,24 @@ uintptr_t bionic_stack_chk_guard = 0xDEADBEEFu;
 // across getenv(), setenv(), unsetenv(), putenv(), and extern char **environ.
 #define BIONIC_ENV_MAX 64
 #define BIONIC_ENV_BUF 256
-static char  g_env_storage[BIONIC_ENV_MAX][BIONIC_ENV_BUF];
-static char *g_env_ptrs[BIONIC_ENV_MAX + 1];
-static int   g_env_count = 0;
-static int   g_env_inited = 0;
+static char g_env_storage[BIONIC_ENV_MAX][BIONIC_ENV_BUF] = {
+    "HOME=" DATA_PATH,
+    "TMPDIR=" DATA_PATH "cache",
+    "TMP=" DATA_PATH "cache",
+    "MONO_REFLECTION_SERIALIZER=yes",
+    "MONO_XMLSERIALIZER_THS=no",
+};
+static char *g_env_ptrs[BIONIC_ENV_MAX + 1] = {
+    g_env_storage[0],
+    g_env_storage[1],
+    g_env_storage[2],
+    g_env_storage[3],
+    g_env_storage[4],
+    NULL,
+};
+static int g_env_count = 5;
 static SceKernelLwMutexWork g_env_mtx;
 char **bionic_environ = g_env_ptrs;
-
-static void env_ensure_init_locked(void) {
-    if (g_env_inited) return;
-    g_env_inited = 1;
-    static const char *const k_defaults[] = {
-        "HOME=" DATA_PATH,
-        "TMPDIR=" DATA_PATH "cache",
-        "TMP=" DATA_PATH "cache",
-        "MONO_REFLECTION_SERIALIZER=yes",
-        "MONO_XMLSERIALIZER_THS=no",
-    };
-    g_env_count = 0;
-    for (size_t i = 0; i < sizeof(k_defaults) / sizeof(k_defaults[0]); i++) {
-        snprintf(g_env_storage[g_env_count], BIONIC_ENV_BUF, "%s", k_defaults[i]);
-        g_env_ptrs[g_env_count] = g_env_storage[g_env_count];
-        g_env_count++;
-    }
-    g_env_ptrs[g_env_count] = NULL;
-}
 
 static void env_lock(void) {
     static volatile int mtx_state = 0;
@@ -65,7 +58,6 @@ static void env_lock(void) {
         }
     }
     sceKernelLockLwMutex(&g_env_mtx, 1, NULL);
-    env_ensure_init_locked();
 }
 
 static void env_unlock(void) {

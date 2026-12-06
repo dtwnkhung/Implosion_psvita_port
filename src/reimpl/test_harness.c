@@ -542,6 +542,8 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_cls_env = NULL;
     static void *s_cls_bf  = NULL;
     static void *s_cls_ms  = NULL;
+    static void *s_cls_cpm = NULL;
+    static void *s_cls_cppm = NULL;
     static void *s_gdm_get_mission_lvl = NULL;
     static void *s_gdm_get_mission = NULL;
     static void *s_gcfg_set_mission = NULL;
@@ -691,6 +693,8 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             if (!s_cls_env) s_cls_env = fn_cls(img, "System", "Environment");
             if (!s_cls_bf)  s_cls_bf  = fn_cls(img, "System.Runtime.Serialization.Formatters.Binary", "BinaryFormatter");
             if (!s_cls_ms)  s_cls_ms  = fn_cls(img, "System.IO", "MemoryStream");
+            if (!s_cls_cpm) s_cls_cpm = fn_cls(img, "Rayark.Implosion.CheckPoint", "CheckPointManager");
+            if (!s_cls_cppm) s_cls_cppm = fn_cls(img, "Rayark.Implosion.CheckPoint", "CheckPointPersistenceManager");
         }
         LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p GCfg=%p UDM=%p PCA=%p WMA=%p SC=%p",
              s_load_scene_method, s_unload_unused_method, s_find_obj_method,
@@ -704,10 +708,36 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
         void *exc = NULL;
         void *m_getenv = s_mfromname(s_cls_env, "GetEnvironmentVariable", 1);
         void *k_mrs = s_string_new("MONO_REFLECTION_SERIALIZER");
+        void *k_mxs = s_string_new("MONO_XMLSERIALIZER_THS");
         void *a_env[1] = { k_mrs };
         void *v_mrs = m_getenv ? s_invoke(m_getenv, NULL, a_env, &exc) : NULL;
         char buf[64]; th_il2cpp_str_ascii(v_mrs, buf, sizeof(buf));
-        LOGI("[PROBE:BF] Environment.GetEnvironmentVariable(MONO_REFLECTION_SERIALIZER)='%s' exc=%p", buf, exc);
+        void *exc2 = NULL;
+        void *a_env2[1] = { k_mxs };
+        void *v_mxs = m_getenv ? s_invoke(m_getenv, NULL, a_env2, &exc2) : NULL;
+        char buf2[64]; th_il2cpp_str_ascii(v_mxs, buf2, sizeof(buf2));
+        LOGI("[PROBE:BF] MONO_REFLECTION_SERIALIZER='%s'(exc=%p) MONO_XMLSERIALIZER_THS='%s'(exc=%p)",
+             buf, exc, buf2, exc2);
+
+        // Also test real game CheckPointManager.SaveCheckPoint("J01S04_02") -> ReadCheckPoint -> ClearCheckPoint!
+        if (s_cls_cpm && s_cls_cppm) {
+            void *m_savecp = s_mfromname(s_cls_cpm, "SaveCheckPoint", 1);
+            void *m_exists = s_mfromname(s_cls_cpm, "CheckPointExists", 0);
+            void *m_clear  = s_mfromname(s_cls_cpm, "ClearCheckPoint", 0);
+            void *m_inst   = s_mfromname(s_cls_cppm, "get_Instance", 0);
+            void *m_readcp = s_mfromname(s_cls_cppm, "ReadCheckPoint", 0);
+            void *exc_s = NULL, *exc_e = NULL, *exc_r = NULL, *exc_c = NULL;
+            void *st_str = s_string_new("J01S04_02");
+            void *a_st[1] = { st_str };
+            if (m_savecp) s_invoke(m_savecp, NULL, a_st, &exc_s);
+            void *r_ex = m_exists ? s_invoke(m_exists, NULL, NULL, &exc_e) : NULL;
+            int ex_flag = r_ex ? (int)(*(uint8_t *)s_unbox(r_ex)) : -1;
+            void *inst = m_inst ? s_invoke(m_inst, NULL, NULL, &exc_r) : NULL;
+            void *cp_data = (inst && m_readcp) ? s_invoke(m_readcp, inst, NULL, &exc_r) : NULL;
+            if (m_clear) s_invoke(m_clear, NULL, NULL, &exc_c);
+            LOGI("[PROBE:CP] CheckPointManager.SaveCheckPoint(J01S04_02) exc=%p exists=%d(exc=%p) ReadCheckPoint=%p(exc=%p) Clear exc=%p",
+                 exc_s, ex_flag, exc_e, cp_data, exc_r, exc_c);
+        }
 
         // Also exercise BinaryFormatter.Serialize(MemoryStream, UserProfile) -> reproduces exact checkpoint path!
         void *bf = s_obj_new(s_cls_bf);
