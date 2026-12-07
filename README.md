@@ -6,6 +6,32 @@ An Android → PS Vita loader port of **Implosion: Never Lose Hope** (Rayark, An
 
 ---
 
+## Screenshots
+
+| Title Screen | Campaign Select |
+|---|---|
+| ![Title Screen](docs/screenshots/title_screen.png) | ![Campaign Select](docs/screenshots/campaign_select.png) |
+
+| PS Vita Hardware — Chapter 1 Boss (`L01S08`) | PS Vita Hardware — Chapter 4 Lava (`L04S09`, 57 FPS) |
+|---|---|
+| ![PS Vita Chapter 1 Boss](docs/screenshots/vita_hw_L01S08_boss.png) | ![PS Vita Chapter 4 Lava](docs/screenshots/vita_hw_L04S09_lava.png) |
+
+| PS Vita Hardware — Pilot VR Arena (`P02S04`) | PS Vita Hardware — Chapter J Jonathan & K-10 (`J01S06`) |
+|---|---|
+| ![PS Vita Pilot VR Arena](docs/screenshots/vita_hw_P02S04_arena.png) | ![PS Vita Chapter J Jonathan](docs/screenshots/vita_hw_J01S06_01_jonathan.png) |
+
+| In-Game PS Vita Menu (`L + R + START`) | Warmech Combat & Active Skills (`Avalon`) |
+|---|---|
+| ![PS Vita Trainer Menu](docs/screenshots/trainer_vita_menu_ohk_on.png) | ![Avalon Active Skill](docs/screenshots/trainer_avalon_skill3_cast.png) |
+
+| Avalon Lv30 Status & Skills | Crimson Lv30 Status & Skills |
+|---|---|
+| ![Avalon Status](docs/screenshots/trainer_avalon_status.png) | ![Crimson Status](docs/screenshots/trainer_crimson_status.png) |
+
+*(Additional hardware & Trainer verification captures are available in [`docs/screenshots/`](docs/screenshots/).)*
+
+---
+
 ## Verified Status & Performance (Vita3K `IMPL00001`)
 
 | Metric | Pre-M5 Baseline (`1888c38`) | M5 Optimized (HEAD) |
