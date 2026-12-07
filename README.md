@@ -39,7 +39,7 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
 | **START** | `KEYCODE_BUTTON_START` (`joystick 1 button 10`) | Pause menu |
 | **SELECT** | `KEYCODE_BUTTON_SELECT` (`joystick 1 button 11`) | Back / Pause menu |
 | **L + R + SELECT** | Loader shortcut (does not trigger Pause) | Toggle live FPS / Frame-Time / RAM HUD |
-| **L + R + START** | Loader shortcut (does not trigger Pause) | Open/close in-game **PS Vita Menu** (live toggle Unlock Full Version, Unlock All Stages/Warmechs, Unlock All Skills & Max Stats, FPS HUD, 30/60 FPS cap — auto-saved to `config.ini`) |
+| **L + R + START** | Loader shortcut (cleanly releases held keys) | Open/close in-game **PS Vita Menu** (live toggle Unlock Full Version, Unlock All Stages/Warmechs, Unlock All Skills & Max Stats, No Skill Cooldown, No Skill Energy Cost, One Hit Kill, FPS HUD, 30/60 FPS cap — auto-saved to `config.ini`) |
 | **Front Touchscreen** | Multi-touch `MotionEvent` (up to 4 pointers, 960×544) | Full touch UI & virtual controls |
 
 ---
@@ -106,8 +106,11 @@ Full PS Vita hardware controls and front touchscreen are mapped into Unity's nat
      unlock_full_version=0     # 0 = off by default (0 guest hooks); 1 = enable 3 offline IAPManager* hooks for L01S07+ without Google Play Billing
      unlock_all_progress=0     # 0 = off by default; 1 = unlock all Chapters, stages, Expert/Pilot VR & Warmechs immediately (testing/sandbox)
      unlock_all_skills_stats=0 # 0 = off by default; 1 = max Warmech Lv30 stats + 9,999,999 Credits & unlock all ARK skills/stat chips in ARK Shop
+     no_skill_cooldown=0       # 0 = off by default; 1 = cast active skills with zero cooldown (no OVERHEAT wait)
+     no_skill_energy_cost=0    # 0 = off by default; 1 = cast active skills without spending Rage energy (works even at 0 Rage)
+     one_hit_kill=0            # 0 = off by default; 1 = kill enemies in one hit (Player & Allies strictly protected via LayerInfo)
      ```
-     All three unlock keys (`unlock_full_version`, `unlock_all_progress`, `unlock_all_skills_stats`) default to `0`, so zero guest binary hooks are installed out of the box. Because PS Vita has no Google Play Billing service to purchase or restore the full campaign offline, setting `unlock_full_version=1` unlocks the Android Trial wall past `L01S06`; `unlock_all_progress=1` opens all Chapters (`1–4`, `J`), Extra Pilot VR missions, difficulty toggles, and `Avalon`/`Crimson`/`Jonathan` immediately; and `unlock_all_skills_stats=1` maxes all unlocked Warmechs to Level 30 (max base stats) with 9,999,999 Credits and unlocks every ARK skill (Lambda) and stat module (Alpha/Beta/Gamma) in the ARK Shop with 999 inventory slots.
+     All six Trainer keys (`unlock_full_version`, `unlock_all_progress`, `unlock_all_skills_stats`, `no_skill_cooldown`, `no_skill_energy_cost`, `one_hit_kill`) default to `0`, so zero guest binary hooks are installed out of the box. Because PS Vita has no Google Play Billing service to purchase or restore the full campaign offline, setting `unlock_full_version=1` unlocks the Android Trial wall past `L01S06`; `unlock_all_progress=1` opens all Chapters (`1–4`, `J`), Extra Pilot VR missions, difficulty toggles, and `Avalon`/`Crimson`/`Jonathan` immediately; `unlock_all_skills_stats=1` maxes all unlocked Warmechs to Level 30 (max base stats) with 9,999,999 Credits and grants/equips top-tier ARK & Lv3 Retrofit skills; `no_skill_cooldown=1` and `no_skill_energy_cost=1` remove skill cooldown and Rage cost; and `one_hit_kill=1` enables one-hit enemy kills while strictly protecting the Player and Allies. All options can also be toggled live in-game via `L + R + START`.
 
 ---
 
