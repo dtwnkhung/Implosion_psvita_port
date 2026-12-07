@@ -120,11 +120,33 @@ static VitaKeyEvent *alloc_ke(void) {
     return e;
 }
 
-// Previous frame input state
-static uint32_t g_prev_buttons = 0;
-static float    g_prev_axes[6] = {0};
-static int      g_prev_touch_cnt = 0;
+// Physical Vita input state vs. active state currently injected into Unity.
+// Separating physical state (g_prev_phys_buttons) from Unity's active pressed state
+// (g_unity_buttons) guarantees that opening/closing the Trainer overlay (L+R+START)
+// or HUD shortcut (L+R+SELECT) always sends matching ACTION_UP / neutral axis /
+// touch-release events to Unity and never leaves L, R, Start, sticks, or touch stuck.
+static uint32_t g_prev_phys_buttons  = 0;
+static uint32_t g_unity_buttons      = 0;
+static uint32_t g_suppressed_buttons = 0;
+static float    g_prev_axes[6]       = {0};
+static int      g_prev_touch_cnt     = 0;
 static TouchPointer g_prev_touches[MAX_POINTERS];
+static int      g_suppress_touch     = 0;
+
+static const struct { uint32_t vita_bit; int android_key; } k_vita_keymap[] = {
+    { SCE_CTRL_CROSS,    AKEYCODE_BUTTON_A },
+    { SCE_CTRL_CIRCLE,   AKEYCODE_BUTTON_B },
+    { SCE_CTRL_SQUARE,   AKEYCODE_BUTTON_X },
+    { SCE_CTRL_TRIANGLE, AKEYCODE_BUTTON_Y },
+    { SCE_CTRL_LTRIGGER, AKEYCODE_BUTTON_L1 },
+    { SCE_CTRL_RTRIGGER, AKEYCODE_BUTTON_R1 },
+    { SCE_CTRL_START,    AKEYCODE_BUTTON_START },
+    { SCE_CTRL_SELECT,   AKEYCODE_BUTTON_SELECT },
+    { SCE_CTRL_UP,       AKEYCODE_DPAD_UP },
+    { SCE_CTRL_DOWN,     AKEYCODE_DPAD_DOWN },
+    { SCE_CTRL_LEFT,     AKEYCODE_DPAD_LEFT },
+    { SCE_CTRL_RIGHT,    AKEYCODE_DPAD_RIGHT },
+};
 
 static float g_touch_max_x = 1920.0f;
 static float g_touch_max_y = 1088.0f;
@@ -223,6 +245,64 @@ static void dispatch_touch_event(inject_event_fn fn, jobject player, int action,
     fn(&jni, player, (jobject)me);
 }
 
+static void dispatch_axes(inject_event_fn fn, jobject player, const float axes[6]) {
+    VitaMotionEvent *me = alloc_me();
+    me->axes[AXIS_X] = axes[0];
+    me->axes[AXIS_Y] = axes[1];
+    me->axes[AXIS_RX] = axes[2];
+    me->axes[AXIS_RY] = axes[3];
+    me->axes[AXIS_HAT_X] = axes[4];
+    me->axes[AXIS_HAT_Y] = axes[5];
+    me->axes[AXIS_LTRIGGER] = 0.0f;
+    me->axes[AXIS_RTRIGGER] = 0.0f;
+    me->action = AMOTION_EVENT_ACTION_MOVE;
+    me->source = AINPUT_SOURCE_JOYSTICK;
+    me->device_id = 1;
+    me->time_ms = now_ms();
+    me->ptr_cnt = 1;
+    me->ptrs[0].id = 0;
+    me->ptrs[0].x = axes[0];
+    me->ptrs[0].y = axes[1];
+    me->ptrs[0].pressure = 1.0f;
+    fn(&jni, player, (jobject)me);
+}
+
+// Cleanly release every button, analog/hat axis, and touch pointer that Unity
+// currently considers pressed. Called when entering or exiting the Trainer menu
+// so Unity's internal Input state can never get stuck on L, R, Start, etc.
+static void release_all_unity_inputs(inject_event_fn fn, jobject player) {
+    if (g_unity_buttons != 0) {
+        for (size_t i = 0; i < sizeof(k_vita_keymap) / sizeof(k_vita_keymap[0]); i++) {
+            if (g_unity_buttons & k_vita_keymap[i].vita_bit) {
+                dispatch_key(fn, player, k_vita_keymap[i].android_key, AKEY_EVENT_ACTION_UP);
+                g_unity_buttons &= ~k_vita_keymap[i].vita_bit;
+            }
+        }
+        g_unity_buttons = 0;
+    }
+
+    int any_axis = 0;
+    for (int i = 0; i < 6; i++) {
+        if (fabsf(g_prev_axes[i]) > 0.001f) any_axis = 1;
+        g_prev_axes[i] = 0.0f;
+    }
+    if (any_axis) {
+        static const float zero_axes[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        dispatch_axes(fn, player, zero_axes);
+    }
+
+    if (g_prev_touch_cnt > 0) {
+        int cnt = g_prev_touch_cnt;
+        if (cnt > MAX_POINTERS) cnt = MAX_POINTERS;
+        for (int p = cnt - 1; p > 0; p--) {
+            int act = AMOTION_EVENT_ACTION_POINTER_UP | (p << AMOTION_EVENT_ACTION_POINTER_SHIFT);
+            dispatch_touch_event(fn, player, act, g_prev_touches, p + 1);
+        }
+        dispatch_touch_event(fn, player, AMOTION_EVENT_ACTION_UP, g_prev_touches, 1);
+        g_prev_touch_cnt = 0;
+    }
+}
+
 void input_vita_poll_and_inject(jobject unity_player) {
     if (!g_inited) input_vita_init();
     inject_event_fn fn = (inject_event_fn)unity_jni_get_native("nativeInjectEvent");
@@ -233,62 +313,71 @@ void input_vita_poll_and_inject(jobject unity_player) {
     memset(&pad, 0, sizeof(pad));
     if (sceCtrlPeekBufferPositive(0, &pad, 1) >= 0) {
         test_harness_apply_ctrl(&pad);
-        static const struct { uint32_t vita_bit; int android_key; } kmap[] = {
-            { SCE_CTRL_CROSS,    AKEYCODE_BUTTON_A },
-            { SCE_CTRL_CIRCLE,   AKEYCODE_BUTTON_B },
-            { SCE_CTRL_SQUARE,   AKEYCODE_BUTTON_X },
-            { SCE_CTRL_TRIANGLE, AKEYCODE_BUTTON_Y },
-            { SCE_CTRL_LTRIGGER, AKEYCODE_BUTTON_L1 },
-            { SCE_CTRL_RTRIGGER, AKEYCODE_BUTTON_R1 },
-            { SCE_CTRL_START,    AKEYCODE_BUTTON_START },
-            { SCE_CTRL_SELECT,   AKEYCODE_BUTTON_SELECT },
-            { SCE_CTRL_UP,       AKEYCODE_DPAD_UP },
-            { SCE_CTRL_DOWN,     AKEYCODE_DPAD_DOWN },
-            { SCE_CTRL_LEFT,     AKEYCODE_DPAD_LEFT },
-            { SCE_CTRL_RIGHT,    AKEYCODE_DPAD_RIGHT },
-        };
+
         uint32_t hud_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_SELECT;
         int chord_now  = (pad.buttons & hud_chord) == hud_chord;
-        int chord_prev = (g_prev_buttons & hud_chord) == hud_chord;
+        int chord_prev = (g_prev_phys_buttons & hud_chord) == hud_chord;
         if (chord_now && !chord_prev) {
             egl_shim_toggle_perf_hud();
+            // Suppress SELECT until physically released so HUD chord never leaks to Unity
+            g_suppressed_buttons |= SCE_CTRL_SELECT;
         }
+
         uint32_t menu_chord = SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START;
         int menu_now  = (pad.buttons & menu_chord) == menu_chord;
-        int menu_prev = (g_prev_buttons & menu_chord) == menu_chord;
+        int menu_prev = (g_prev_phys_buttons & menu_chord) == menu_chord;
         if (menu_now && !menu_prev) {
             egl_shim_menu_toggle();
-            g_prev_buttons = pad.buttons;
+            // Release all active Unity buttons (especially L/R held before START), sticks,
+            // and touches immediately, and suppress held chord keys until released.
+            release_all_unity_inputs(fn, unity_player);
+            g_suppressed_buttons |= pad.buttons;
+            g_suppress_touch = 1;
+            g_prev_phys_buttons = pad.buttons;
             return;
         }
+
         if (egl_shim_menu_is_open()) {
-            uint32_t newly_pressed = pad.buttons & ~g_prev_buttons;
+            // Defensively ensure nothing stays pressed in Unity while Trainer overlay is open
+            release_all_unity_inputs(fn, unity_player);
+            uint32_t newly_pressed = pad.buttons & ~g_prev_phys_buttons;
             egl_shim_menu_handle_input(newly_pressed);
-            g_prev_buttons = pad.buttons;
+            if (!egl_shim_menu_is_open()) {
+                // Menu was just closed (e.g. via CIRCLE): suppress currently held buttons
+                // (CIRCLE or any chord key) until physically released so they never leak to Unity.
+                g_suppressed_buttons |= pad.buttons;
+                g_suppress_touch = 1;
+            }
+            g_prev_phys_buttons = pad.buttons;
             return;
         }
-        uint32_t changed = pad.buttons ^ g_prev_buttons;
-        for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); i++) {
-            if (changed & kmap[i].vita_bit) {
-                int pressed = (pad.buttons & kmap[i].vita_bit) != 0;
-                // Don't trigger Pause when user presses SELECT/START while holding L+R
-                if ((kmap[i].vita_bit == SCE_CTRL_SELECT || kmap[i].vita_bit == SCE_CTRL_START) && pressed &&
-                    (pad.buttons & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) == (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) {
-                    continue;
-                }
-                dispatch_key(fn, unity_player, kmap[i].android_key,
+
+        // Un-suppress any button as soon as it is physically released.
+        g_suppressed_buttons &= pad.buttons;
+        uint32_t effective_buttons = pad.buttons & ~g_suppressed_buttons;
+
+        // Diff against g_unity_buttons (what Unity actually thinks is pressed),
+        // guaranteeing every ACTION_DOWN has a matching ACTION_UP and zero stuck keys.
+        uint32_t changed = effective_buttons ^ g_unity_buttons;
+        for (size_t i = 0; i < sizeof(k_vita_keymap) / sizeof(k_vita_keymap[0]); i++) {
+            uint32_t bit = k_vita_keymap[i].vita_bit;
+            if (changed & bit) {
+                int pressed = (effective_buttons & bit) != 0;
+                dispatch_key(fn, unity_player, k_vita_keymap[i].android_key,
                              pressed ? AKEY_EVENT_ACTION_DOWN : AKEY_EVENT_ACTION_UP);
+                if (pressed) g_unity_buttons |= bit;
+                else         g_unity_buttons &= ~bit;
             }
         }
-        g_prev_buttons = pad.buttons;
+        g_prev_phys_buttons = pad.buttons;
 
         float axes[6];
         axes[0] = norm_stick(pad.lx);
         axes[1] = norm_stick(pad.ly);
         axes[2] = norm_stick(pad.rx);
         axes[3] = norm_stick(pad.ry);
-        axes[4] = ((pad.buttons & SCE_CTRL_RIGHT) ? 1.0f : 0.0f) - ((pad.buttons & SCE_CTRL_LEFT) ? 1.0f : 0.0f);
-        axes[5] = ((pad.buttons & SCE_CTRL_DOWN) ? 1.0f : 0.0f) - ((pad.buttons & SCE_CTRL_UP) ? 1.0f : 0.0f);
+        axes[4] = ((effective_buttons & SCE_CTRL_RIGHT) ? 1.0f : 0.0f) - ((effective_buttons & SCE_CTRL_LEFT) ? 1.0f : 0.0f);
+        axes[5] = ((effective_buttons & SCE_CTRL_DOWN) ? 1.0f : 0.0f) - ((effective_buttons & SCE_CTRL_UP) ? 1.0f : 0.0f);
 
         int axis_dirty = 0;
         for (int i = 0; i < 6; i++) {
@@ -298,25 +387,7 @@ void input_vita_poll_and_inject(jobject unity_player) {
             g_prev_axes[i] = axes[i];
         }
         if (axis_dirty) {
-            VitaMotionEvent *me = alloc_me();
-            me->axes[AXIS_X] = axes[0];
-            me->axes[AXIS_Y] = axes[1];
-            me->axes[AXIS_RX] = axes[2];
-            me->axes[AXIS_RY] = axes[3];
-            me->axes[AXIS_HAT_X] = axes[4];
-            me->axes[AXIS_HAT_Y] = axes[5];
-            me->axes[AXIS_LTRIGGER] = 0.0f;
-            me->axes[AXIS_RTRIGGER] = 0.0f;
-            me->action = AMOTION_EVENT_ACTION_MOVE;
-            me->source = AINPUT_SOURCE_JOYSTICK;
-            me->device_id = 1;
-            me->time_ms = now_ms();
-            me->ptr_cnt = 1;
-            me->ptrs[0].id = 0;
-            me->ptrs[0].x = axes[0];
-            me->ptrs[0].y = axes[1];
-            me->ptrs[0].pressure = 1.0f;
-            fn(&jni, unity_player, (jobject)me);
+            dispatch_axes(fn, unity_player, axes);
         }
     }
 
@@ -328,6 +399,13 @@ void input_vita_poll_and_inject(jobject unity_player) {
         TouchPointer cur[MAX_POINTERS];
         int cur_cnt = (int)td.reportNum;
         if (cur_cnt > MAX_POINTERS) cur_cnt = MAX_POINTERS;
+        if (g_suppress_touch) {
+            if (cur_cnt == 0) {
+                g_suppress_touch = 0;
+            } else {
+                return;
+            }
+        }
         float dw = (float)egl_shim_get_display_width();
         float dh = (float)egl_shim_get_display_height();
         for (int i = 0; i < cur_cnt; i++) {

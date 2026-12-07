@@ -32,6 +32,7 @@ typedef enum {
     EV_SAVEPROFILE,
     EV_TESTBF,
     EV_TESTOHK,
+    EV_DUMPINPUT,
 } EventKind;
 
 typedef enum {
@@ -71,10 +72,12 @@ static volatile int32_t g_pending_fillrage = 0;
 static volatile int32_t g_pending_saveprofile = 0;
 static volatile int32_t g_pending_testbf = 0;
 static volatile int32_t g_pending_testohk = 0;
+static volatile int32_t g_pending_dumpinput = 0;
 static char g_pending_scene_name[64];
 static char g_pending_scene_wm[32];
 static char g_pending_dump_tag[64];
 static char g_pending_ohk_tag[64];
+static char g_pending_input_tag[64];
 static char g_cur_stage[64] = "boot";
 
 static void write_heartbeat(const char *phase, const char *stage, uint32_t swap_idx, int done) {
@@ -274,6 +277,15 @@ void test_harness_init(void) {
                 ev.f0 = parse_frame_spec(t1);
                 ev.f1 = ev.f0;
                 snprintf(ev.name, sizeof(ev.name), "%s", t3[0] ? t3 : "ohk");
+                g_events[g_event_cnt++] = ev;
+            }
+        } else if (strcasecmp(cmd, "dumpinput") == 0) {
+            t3[0] = '\0';
+            if (sscanf(p, "%*s %31s %63s", t1, t3) >= 1) {
+                ev.kind = EV_DUMPINPUT;
+                ev.f0 = parse_frame_spec(t1);
+                ev.f1 = ev.f0;
+                snprintf(ev.name, sizeof(ev.name), "%s", t3[0] ? t3 : "inp");
                 g_events[g_event_cnt++] = ev;
             }
         } else if (strcasecmp(cmd, "quit") == 0) {
@@ -491,6 +503,10 @@ void test_harness_before_swap(uint32_t swap_idx) {
             ev->done = 1;
             snprintf(g_pending_ohk_tag, sizeof(g_pending_ohk_tag), "%s", ev->name);
             __atomic_store_n(&g_pending_testohk, 1, __ATOMIC_RELEASE);
+        } else if (ev->kind == EV_DUMPINPUT && swap_idx >= f0) {
+            ev->done = 1;
+            snprintf(g_pending_input_tag, sizeof(g_pending_input_tag), "%s", ev->name);
+            __atomic_store_n(&g_pending_dumpinput, 1, __ATOMIC_RELEASE);
         } else if (ev->kind == EV_QUIT && swap_idx >= f0) {
             ev->done = 1;
             should_quit = 1;
@@ -524,8 +540,9 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     int32_t do_save   = __atomic_exchange_n(&g_pending_saveprofile, 0, __ATOMIC_ACQ_REL);
     int32_t do_testbf = __atomic_exchange_n(&g_pending_testbf, 0, __ATOMIC_ACQ_REL);
     int32_t do_ohk    = __atomic_exchange_n(&g_pending_testohk, 0, __ATOMIC_ACQ_REL);
+    int32_t do_inp    = __atomic_exchange_n(&g_pending_dumpinput, 0, __ATOMIC_ACQ_REL);
     int32_t sidx = __atomic_exchange_n(&g_pending_scene_idx, -1, __ATOMIC_ACQ_REL);
-    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save && !do_testbf && !do_ohk) || !il2cpp_mod_ptr) return;
+    if ((sidx < 0 && !do_unload && !do_dump && !do_rage && !do_save && !do_testbf && !do_ohk && !do_inp) || !il2cpp_mod_ptr) return;
 
     const so_module *il2cpp = (const so_module *)il2cpp_mod_ptr;
     typedef void *(*fn_domain_get_t)(void);
@@ -568,6 +585,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
     static void *s_cls_comp = NULL;
     static void *s_cls_go = NULL;
     static void *s_cls_uobj = NULL;
+    static void *s_cls_uinput = NULL;
     static void *s_gdm_get_mission_lvl = NULL;
     static void *s_gdm_get_mission = NULL;
     static void *s_gcfg_set_mission = NULL;
@@ -727,6 +745,7 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
             if (!s_cls_layerinfo) s_cls_layerinfo = fn_cls(img, "", "LayerInfo");
             if (!s_cls_comp) s_cls_comp = fn_cls(img, "UnityEngine", "Component");
             if (!s_cls_go) s_cls_go = fn_cls(img, "UnityEngine", "GameObject");
+            if (!s_cls_uinput) s_cls_uinput = fn_cls(img, "UnityEngine", "Input");
         }
         LOGI("[TOUR] Resolved LoadScene=%p Unload=%p FindObj=%p GDM=%p GCfg=%p UDM=%p PCA=%p WMA=%p SC=%p",
              s_load_scene_method, s_unload_unused_method, s_find_obj_method,
@@ -868,6 +887,44 @@ void test_harness_tick_main_thread(const void *il2cpp_mod_ptr) {
                  kind == 1 ? "PLAYER" : (kind == 2 ? "ALLY" : "ENEMY"),
                  gname, test_dmg, out_dmg, hp_before, hp_after, (hp_after <= 0.0f) ? 1 : 0, exc);
         }
+        impl_log_flush();
+    }
+
+    if (do_inp && s_cls_uinput && s_mfromname && s_unbox) {
+        void *m_gki  = s_mfromname(s_cls_uinput, "GetKeyInt", 1);
+        void *m_any  = s_mfromname(s_cls_uinput, "get_anyKey", 0);
+        void *m_tcnt = s_mfromname(s_cls_uinput, "get_touchCount", 0);
+        void *exc = NULL;
+        int anyk = 0, tcnt = 0;
+        if (m_any) {
+            void *r = s_invoke(m_any, NULL, NULL, &exc);
+            if (r) anyk = (int)(*(uint8_t *)s_unbox(r));
+        }
+        if (m_tcnt) {
+            void *r = s_invoke(m_tcnt, NULL, NULL, &exc);
+            if (r) tcnt = *(int32_t *)s_unbox(r);
+        }
+        // UnityEngine.KeyCode: JoystickButton0..11 = 330..341, Joystick1Button0..11 = 350..361
+        // SHIELD 1P mapping: 0=A(Cross), 1=B(Circle), 2=X(Square), 3=Y(Triangle), 4=L1, 5=R1, 10=Start, 11=Select
+        int k_a = 0, k_b = 0, k_x = 0, k_y = 0, k_l1 = 0, k_r1 = 0, k_st = 0, k_sel = 0;
+        int j_l1 = 0, j_r1 = 0, j_st = 0;
+        if (m_gki) {
+            const int codes[11] = { 350, 351, 352, 353, 354, 355, 360, 361, 334, 335, 340 };
+            int vals[11] = {0};
+            for (int i = 0; i < 11; i++) {
+                int32_t kc = codes[i];
+                void *a[1] = { &kc };
+                exc = NULL;
+                void *r = s_invoke(m_gki, NULL, a, &exc);
+                vals[i] = r ? (int)(*(uint8_t *)s_unbox(r)) : -1;
+            }
+            k_a = vals[0]; k_b = vals[1]; k_x = vals[2]; k_y = vals[3];
+            k_l1 = vals[4]; k_r1 = vals[5]; k_st = vals[6]; k_sel = vals[7];
+            j_l1 = vals[8]; j_r1 = vals[9]; j_st = vals[10];
+        }
+        LOGI("[PROBE:INPUT:%s] swap=%u anyKey=%d touch=%d J1[A=%d B=%d X=%d Y=%d L1=%d R1=%d START=%d SEL=%d] AnyJoy[L1=%d R1=%d START=%d]",
+             g_pending_input_tag, (unsigned)g_cur_swap, anyk, tcnt,
+             k_a, k_b, k_x, k_y, k_l1, k_r1, k_st, k_sel, j_l1, j_r1, j_st);
         impl_log_flush();
     }
 
