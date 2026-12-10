@@ -177,6 +177,14 @@ Test builds compiled with `-DIMPL_TEST_HARNESS=ON` (isolated in `build_vita_test
 
 ---
 
+## ❤️ Support the Project
+
+If you enjoy my work and would like to support future game ports,
+consider buying me a coffee. Donations are completely optional
+and greatly appreciated!
+
+[![Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/quangnhat99905)
+
 ## Credits & Third-Party Licenses
 
 - **`so_loader` / `vitaGL`** by [Rinnegatamante](https://github.com/Rinnegatamante/vitaGL) — MIT License.
