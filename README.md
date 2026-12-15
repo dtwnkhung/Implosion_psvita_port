@@ -87,6 +87,11 @@ Full PS Vita controls and front touchscreen are supported:
    The script verifies `v1.5.6` SHA-256 checksums, unpacks `libil2cpp.so` & `global-metadata.dat`, extracts `libmain.so` / `libunity.so` / `assets/bin/`, copies `com.rayark.implosion.apk`, and repacks the OBB to 100% STORED 4 KB-aligned (~6–7 s). Check the summary for `Clean OBB (0 omitted)` to confirm your OBB is intact.
    *(Advanced users can still invoke `tools/unpack_appguard.py --apk-dir ... --out-dir ...` and `tools/repack_obb.py` individually.)*
 
+   **Cutscenes** require transcoded MP4s. Install FFmpeg with libx264 and Python Pillow, then run the following before copying the data. Without `--all` the script prepares only the title and its static fallback.
+   ```bash
+   python3 tools/transcode_movies.py --obb out_vita_data/main.200463000.com.rayark.implosion.obb --out-dir out_vita_data/movie_vita --all
+   ```
+
 3. **Copy Prepared Game Data (`out_vita_data/*`) to `ux0:data/implosion/`**:
    ```text
    ux0:data/implosion/
@@ -97,6 +102,8 @@ Full PS Vita controls and front touchscreen are supported:
    ├── com.rayark.implosion.apk                     (APK copy)
    ├── assets/bin/                                  (extracted APK assets + decrypted metadata)
    ├── main.200463000.com.rayark.implosion.obb      (100% STORED, 4 KB-aligned OBB)
+   ├── movie_vita/movie/                            (titlescreen.mp4, english/L01S01.mp4, etc.)
+   ├── movie_vita/titlescreen_bg.vbg                (static fallback)
    └── config.ini                                   (optional; created if --write-config used)
    ```
 
@@ -143,7 +150,7 @@ cmake --build build_vita -j8
 ## Known Limitations
 
 - **Offline-Only Mode**: Google Play Games, Firebase, and In-App Purchases are stubbed offline, so cloud saves, leaderboards, and online store purchases are unavailable.
-- **Video Playback**: Menu background and cutscenes decode via PS Vita hardware `SceAvPlayer` directly from the STORED OBB (or optional transcoded MP4s in `ux0:data/implosion/movie_vita/` via `tools/transcode_movies.py`). A static fallback frame is used if `SceAvPlayer` is unavailable.
+- **Video Playback** uses SceAvPlayer. The title can stream from a STORED OBB entry if its transcoded file is missing. Missing cutscenes are skipped. Keep the language subdirectories under `ux0:data/implosion/movie_vita/movie/`. For playback reports, save `ux0:data/implosion/boot.log` before relaunching.
 - **Real-Time Shadows**: Dynamic shadow-map lookups are disabled due to `vitaGL` shader/FBO limitations.
 - **OBB Integrity**: Always use a clean, official v1.5.6 OBB — some unofficial `.xapk` mirrors contain re-compressed or corrupted OBB entries.
 

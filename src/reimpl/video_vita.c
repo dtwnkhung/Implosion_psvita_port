@@ -4,6 +4,8 @@
 #include "reimpl/egl_shim.h"
 #include "reimpl/logger.h"
 
+#include "video_watch.h"
+#include <stdatomic.h>
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +13,7 @@
 #include <strings.h>
 #include <psp2/audioout.h>
 #include <psp2/avplayer.h>
+#include <psp2/gxm.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -159,6 +162,7 @@ static const ObbMovieEntry *find_obb_movie(const char *rel) {
 typedef struct {
     void   *ptr;
     SceUID  uid;
+    int mapped;
 } TexMemRec;
 
 static TexMemRec g_tex_recs[MAX_TEX_ALLOCS];
@@ -185,36 +189,38 @@ static void log_video_mem(const char *stage, int id) {
     }
 }
 
+typedef struct {
+    atomic_uint allocations, frees, textures, releases;
+} VideoMemory;
+
 static void *avp_alloc(void *arg, uint32_t alignment, uint32_t size) {
     (void)arg;
     uint32_t a = 16;
     while (a < alignment && a < 4096u) a <<= 1;
     if (size == 0) size = 16;
-    return memalign(a, size);
+    void *ptr = memalign(a, size);
+    if (!ptr) LOGW("[VIDEO] allocation failed size=%u alignment=%u", size, a);
+    if (ptr) atomic_fetch_add(&((VideoMemory *)arg)->allocations, 1);
+    return ptr;
 }
 
 static void avp_free(void *arg, void *ptr) {
-    (void)arg;
+    if (ptr) atomic_fetch_add(&((VideoMemory *)arg)->frees, 1);
     free(ptr);
 }
 
 static void *avp_alloc_tex(void *arg, uint32_t alignment, uint32_t size) {
-    (void)arg;
+    if (!size || size > UINT32_MAX - 0xfffffu || alignment > 0x100000u)
+        return NULL;
     ensure_tex_mtx();
-    uint32_t align = alignment < 256 ? 256 : alignment;
-    uint32_t alloc_sz = (size + align - 1u) & ~(align - 1u);
-    if (alloc_sz < 4096u) alloc_sz = 4096u;
-    // Align to 256 KB for CDRAM or 4 KB for LPDDR
-    uint32_t cdram_sz = (alloc_sz + 0x3FFFFu) & ~0x3FFFFu;
-
-    SceUID uid = sceKernelAllocMemBlock("avp_tex", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, cdram_sz, NULL);
-    if (uid < 0) {
-        uint32_t phy_sz = (alloc_sz + 0xFFFFFu) & ~0xFFFFFu;
-        uid = sceKernelAllocMemBlock("avp_tex", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, phy_sz, NULL);
-    }
-    if (uid < 0) {
-        uint32_t rw_sz = (alloc_sz + 0xFFFu) & ~0xFFFu;
-        uid = sceKernelAllocMemBlock("avp_tex", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, rw_sz, NULL);
+    // Use the existing system pool, leaving vitaGL's reservation untouched.
+    uint32_t block = (size + 0xfffffu) & ~0xfffffu;
+    SceUID uid = sceKernelAllocMemBlock("avp_tex", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, block, NULL);
+    int phy = uid >= 0;
+    if (!phy && alignment <= 0x40000u) {
+        LOGW("[VIDEO-MEM] PHYCONT failed rc=%x, trying CDRAM", (unsigned)uid);
+        block = (size + 0x3ffffu) & ~0x3ffffu;
+        uid = sceKernelAllocMemBlock("avp_tex", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, block, NULL);
     }
     if (uid < 0) {
         LOGW("[VIDEO] avp_alloc_tex(sz=%u) failed (0x%08x)", size, (unsigned)uid);
@@ -225,15 +231,27 @@ static void *avp_alloc_tex(void *arg, uint32_t alignment, uint32_t size) {
         sceKernelFreeMemBlock(uid);
         return NULL;
     }
+    int map_rc = sceGxmMapMemory(base, block, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    LOGI("[VIDEO-MEM] pool=%s size=%u block=%u map=%x", phy ? "PHYCONT" : "CDRAM", size, block, map_rc);
     sceKernelLockLwMutex(&g_tex_mtx, 1, NULL);
+    int tracked = 0;
     for (int i = 0; i < MAX_TEX_ALLOCS; i++) {
         if (!g_tex_recs[i].ptr) {
             g_tex_recs[i].ptr = base;
             g_tex_recs[i].uid = uid;
+            g_tex_recs[i].mapped = map_rc >= 0;
+            tracked = 1;
             break;
         }
     }
     sceKernelUnlockLwMutex(&g_tex_mtx, 1);
+    if (!tracked) {
+        if (map_rc >= 0) sceGxmUnmapMemory(base);
+        sceKernelFreeMemBlock(uid);
+        LOGW("[VIDEO] texture tracking full size=%u", size);
+        return NULL;
+    }
+    atomic_fetch_add(&((VideoMemory *)arg)->textures, 1);
     return base;
 }
 
@@ -242,10 +260,12 @@ static void avp_free_tex(void *arg, void *ptr) {
     if (!ptr) return;
     ensure_tex_mtx();
     SceUID uid = -1;
+    int mapped = 0;
     sceKernelLockLwMutex(&g_tex_mtx, 1, NULL);
     for (int i = 0; i < MAX_TEX_ALLOCS; i++) {
         if (g_tex_recs[i].ptr == ptr) {
             uid = g_tex_recs[i].uid;
+            mapped = g_tex_recs[i].mapped;
             g_tex_recs[i].ptr = NULL;
             g_tex_recs[i].uid = -1;
             break;
@@ -253,7 +273,12 @@ static void avp_free_tex(void *arg, void *ptr) {
     }
     sceKernelUnlockLwMutex(&g_tex_mtx, 1);
     if (uid >= 0) {
-        sceKernelFreeMemBlock(uid);
+        if (mapped) {
+            int rc = sceGxmUnmapMemory(ptr);
+            if (rc < 0) LOGW("[VIDEO-MEM] unmap failed rc=%x", rc);
+        }
+        if (sceKernelFreeMemBlock(uid) == 0)
+            atomic_fetch_add(&((VideoMemory *)arg)->releases, 1);
     }
 }
 
@@ -266,6 +291,9 @@ typedef struct {
     uint64_t data_size;
     SceUID   fd;
     int      open_refs;
+    uint8_t *cache;
+    unsigned generation, reads, shorts, errors, eof;
+    uint64_t bytes;
 } AvpFileCtx;
 
 static SceKernelLwMutexWork g_file_mtx;
@@ -289,7 +317,7 @@ static int avp_file_open(void *p, const char *filename) {
     if (!ctx) return -1;
     ensure_file_mtx();
     sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
-    if (ctx->fd < 0) {
+    if (!ctx->cache && ctx->fd < 0) {
         ctx->fd = sceIoOpen(ctx->path, SCE_O_RDONLY, 0);
         if (ctx->fd < 0) {
             LOGW("[VIDEO] avp_file_open(\"%s\") failed (0x%08x)", ctx->path, (unsigned)ctx->fd);
@@ -330,27 +358,72 @@ static void avp_file_force_close(AvpFileCtx *ctx) {
         ctx->fd = -1;
     }
     ctx->open_refs = 0;
+    free(ctx->cache);
+    ctx->cache = NULL;
     sceKernelUnlockLwMutex(&g_file_mtx, 1);
 }
 
 static int avp_file_read_offset(void *p, uint8_t *buffer, uint64_t position, uint32_t length) {
     AvpFileCtx *ctx = (AvpFileCtx *)p;
     if (!ctx || !buffer) return -1;
-    if (position >= ctx->data_size) return 0;
-    if (position + length > ctx->data_size) {
-        length = (uint32_t)(ctx->data_size - position);
-    }
-    ensure_file_mtx();
+    uint32_t requested = length;
+    uint64_t remaining = position < ctx->data_size ? ctx->data_size - position : 0;
+    if (remaining < length) length = (uint32_t)remaining;
+    if (length > INT32_MAX) return -1;
+    uint64_t begin = sceKernelGetProcessTimeWide();
     sceKernelLockLwMutex(&g_file_mtx, 1, NULL);
-    int r = -1;
-    if (ctx->fd >= 0) {
+    unsigned seq = ++ctx->reads, done = 0, shorts = 0;
+    int error = 0;
+    if (!length) {
+        if (requested) ++ctx->eof;
+    } else if (ctx->cache) {
+        memcpy(buffer, ctx->cache + (size_t)position, length);
+        done = length;
+    } else if (ctx->fd < 0) {
+        error = -1;
+    } else {
         SceOff target = (SceOff)(ctx->data_offset + position);
-        if (sceIoLseek(ctx->fd, target, SCE_SEEK_SET) >= 0) {
-            r = sceIoRead(ctx->fd, buffer, length);
+        SceOff offset = sceIoLseek(ctx->fd, target, SCE_SEEK_SET);
+        if (offset != target) error = offset < 0 ? (int)offset : -1;
+        while (!error && done < length) {
+            int n = sceIoRead(ctx->fd, buffer + done, length - done);
+            if (n <= 0) {
+                // A zero read inside the declared range is premature EOF.
+                error = n < 0 ? n : -1;
+                break;
+            }
+            if ((unsigned)n < length - done) ++shorts;
+            done += n;
         }
     }
+    ctx->shorts += shorts;
+    ctx->bytes += done;
+    if (error) ++ctx->errors;
     sceKernelUnlockLwMutex(&g_file_mtx, 1);
-    return r;
+    unsigned us = (unsigned)(sceKernelGetProcessTimeWide() - begin);
+    if (seq <= 24 || !(seq % 64) || shorts || error || us > 50000 || length != requested)
+        LOGI("[VIDEO-IO] gen=%u read=%u off=%llu req=%u limit=%u got=%u short=%u err=%x us=%u",
+             ctx->generation, seq, (unsigned long long)position, requested, length, done, shorts, error, us);
+    return error ? -1 : (int)done;
+}
+
+// Only preload a small standalone title. Leave the normal reader usable on failure.
+static void preload_title(AvpFileCtx *ctx) {
+    if (!ctx->data_size || ctx->data_size > 8u * 1024u * 1024u) {
+        LOGW("[VIDEO-IO] preload skipped: title outside 8 MiB budget");
+        return;
+    }
+    uint8_t *cache = memalign(64, (size_t)ctx->data_size);
+    if (cache && avp_file_open(ctx, ctx->path) == 0) {
+        int n = avp_file_read_offset(ctx, cache, 0, (uint32_t)ctx->data_size);
+        avp_file_close(ctx);
+        if (n == (int)ctx->data_size) {
+            ctx->cache = cache;
+            return;
+        }
+    }
+    free(cache);
+    LOGW("[VIDEO-IO] preload failed, using file reader");
 }
 
 static uint64_t avp_file_size(void *p) {
@@ -375,6 +448,9 @@ typedef struct {
     int               avp_active;
     SceAvPlayerHandle avp;
     AvpFileCtx        fctx;
+    VideoMemory       memory;
+    int               auto_pending;
+    atomic_uint       events;
 
     // Video output dimensions & RGBA8888 staging buffer
     int               out_w;
@@ -391,11 +467,39 @@ typedef struct {
     uint32_t          pos_ms;
     uint64_t          play_start_us;
     uint64_t          load_time_us;
+    VideoWatch watch;
+    unsigned generation, video_ms;
+    uint64_t next_summary;
+    int last_active, baseline;
+    unsigned meta_attempts;
+    atomic_uint pcm_count, audio_pts;
+    unsigned start_attempts;
+    uint64_t retry_start_us;
+    unsigned pending_seek_ms;
 
     // Optional cutscene audio pump thread
     SceUID            audio_tid;
-    volatile int      audio_stop;
+    atomic_int        audio_stop;
 } VitaVideoPlayer;
+
+// AvPlayer callbacks can run on internal workers. Defer all player calls to render.
+static void video_event(void *opaque, int32_t event, int32_t source, void *data) {
+    VitaVideoPlayer *vp = opaque;
+    if (vp) atomic_fetch_or(&vp->events, 1u << ((unsigned)event < 31 ? (unsigned)event : 31));
+}
+
+static unsigned video_generation;
+
+static void video_metadata(VitaVideoPlayer *vp) {
+    for (unsigned i = 0; i < 2; ++i) {
+        SceAvPlayerStreamInfo info = {0};
+        int rc = sceAvPlayerGetStreamInfo(vp->avp, i, &info);
+        LOGI("[VIDEO] gen=%u stream=%u rc=%x type=%u duration=%llu", vp->generation,
+             i, rc, info.type, (unsigned long long)info.duration);
+        if (!rc && info.type == SCE_AVPLAYER_VIDEO && info.duration && info.duration <= UINT32_MAX)
+            vp->duration_ms = vp->video_ms = (unsigned)info.duration;
+    }
+}
 
 static VitaVideoPlayer g_players[MAX_VIDEO_PLAYERS];
 static int g_avplayer_mod_loaded = 0;
@@ -668,6 +772,9 @@ static int avp_audio_thread(SceSize args, void *argp) {
     uint32_t cur_aligned = 0;
     uint8_t *pcm_stage = (uint8_t *)memalign(64, 4096u * 4u);
 
+    unsigned errors = 0;
+    uint64_t retry_port = 0;
+    if (!pcm_stage) LOGW("[VIDEO] PCM staging allocation failed");
     while (!vp->audio_stop && avp_valid(vp->avp)) {
         if (vp->status != VIDEO_STATE_PLAYING) {
             sceKernelDelayThread(10000);
@@ -676,6 +783,8 @@ static int avp_audio_thread(SceSize args, void *argp) {
         SceAvPlayerFrameInfo ainfo;
         memset(&ainfo, 0, sizeof(ainfo));
         if (sceAvPlayerGetAudioData(vp->avp, &ainfo) && ainfo.pData && ainfo.details.audio.size > 0) {
+            atomic_fetch_add(&vp->pcm_count, 1);
+            atomic_store(&vp->audio_pts, (unsigned)ainfo.timeStamp);
             uint32_t sr = ainfo.details.audio.sampleRate ? ainfo.details.audio.sampleRate : 48000;
             int ch = ainfo.details.audio.channelCount == 1 ? 1 : 2;
             uint32_t frames = ainfo.details.audio.size / (uint32_t)(ch * 2);
@@ -683,10 +792,19 @@ static int avp_audio_thread(SceSize args, void *argp) {
             if (frames > 4096) frames = 4096;
             uint32_t aligned_frames = (frames + 63u) & ~63u;
             if (aligned_frames > 4096) aligned_frames = 4096;
+            if (port < 0 && sceKernelGetProcessTimeWide() < retry_port) {
+                sceKernelDelayThread((unsigned)(1000000ULL * frames / sr));
+                continue;
+            }
             if (port < 0 || sr != cur_sr || ch != cur_ch || aligned_frames != cur_aligned) {
                 if (port >= 0) sceAudioOutReleasePort(port);
                 int mode = (ch == 1) ? SCE_AUDIO_OUT_MODE_MONO : SCE_AUDIO_OUT_MODE_STEREO;
-                port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, aligned_frames, sr, mode);
+                // MAIN is the movie output. FMOD normally holds BGM.
+                int main_port = sr == 48000;
+                port = sceAudioOutOpenPort(main_port ? SCE_AUDIO_OUT_PORT_TYPE_MAIN :
+                                           SCE_AUDIO_OUT_PORT_TYPE_BGM, aligned_frames, sr, mode);
+                LOGI("[VIDEO] audio port=%s rc=%x sr=%u", main_port ? "MAIN" : "BGM", port, sr);
+                if (port < 0) retry_port = sceKernelGetProcessTimeWide() + 1000000;
                 if (port >= 0) {
                     int vol = (int)(vp->volume * 32767.0f);
                     if (vol < 0) vol = 0;
@@ -707,7 +825,13 @@ static int avp_audio_thread(SceSize args, void *argp) {
                 if (copy_bytes < need_bytes) {
                     memset(pcm_stage + copy_bytes, 0, need_bytes - copy_bytes);
                 }
-                sceAudioOutOutput(port, pcm_stage);
+                int rc = sceAudioOutOutput(port, pcm_stage);
+                if (rc < 0) {
+                    if (++errors == 1) LOGW("[VIDEO] PCM output failed rc=%x", rc);
+                    sceKernelDelayThread((unsigned)(1000000ULL * frames / sr));
+                }
+            } else {
+                sceKernelDelayThread((unsigned)(1000000ULL * frames / sr));
             }
         } else {
             sceKernelDelayThread(5000);
@@ -718,28 +842,46 @@ static int avp_audio_thread(SceSize args, void *argp) {
         sceAudioOutReleasePort(port);
         LOGI("[VIDEO] Audio port released");
     }
+    LOGI("[VIDEO] audio exit pcm=%u errors=%u", atomic_load(&vp->pcm_count), errors);
     free(pcm_stage);
     diag_unregister_thread();
     return 0;
 }
 
-static void stop_avplayer(VitaVideoPlayer *vp) {
+static int stop_avplayer(VitaVideoPlayer *vp) {
     int was_active = vp->avp_active || avp_valid(vp->avp);
     vp->audio_stop = 1;
     if (vp->audio_tid >= 0) {
         SceUInt timeout = 500000;
-        sceKernelWaitThreadEnd(vp->audio_tid, NULL, &timeout);
+        int wait_rc = sceKernelWaitThreadEnd(vp->audio_tid, NULL, &timeout);
+        if (wait_rc < 0) {
+            // Keep the slot and handle alive until a later unload can join safely.
+            LOGW("[VIDEO] audio join rc=%x, deferring close", wait_rc);
+            vp->status = VIDEO_STATE_END;
+            return -1;
+        }
         sceKernelDeleteThread(vp->audio_tid);
         vp->audio_tid = -1;
     }
     if (avp_valid(vp->avp)) {
-        sceAvPlayerStop(vp->avp);
-        sceAvPlayerClose(vp->avp);
+        int stop_rc = sceAvPlayerStop(vp->avp);
+        int close_rc = sceAvPlayerClose(vp->avp);
+        LOGI("[VIDEO] gen=%u stop=%x close=%x frames=%u", vp->generation,
+             stop_rc, close_rc, vp->frames_decoded);
         vp->avp = 0;
+    }
+    if (was_active) {
+        AvpFileCtx *f = &vp->fctx;
+        LOGI("[VIDEO-IO] gen=%u reads=%u bytes=%llu shorts=%u errors=%u eof=%u refs=%d",
+             vp->generation, f->reads, (unsigned long long)f->bytes, f->shorts, f->errors, f->eof, f->open_refs);
+        LOGI("[VIDEO-MEM] gen=%u alloc=%u free=%u textures=%u released=%u", vp->generation,
+             atomic_load(&vp->memory.allocations), atomic_load(&vp->memory.frees),
+             atomic_load(&vp->memory.textures), atomic_load(&vp->memory.releases));
     }
     avp_file_force_close(&vp->fctx);
     vp->avp_active = 0;
     if (was_active) log_video_mem("after_stop", vp->id);
+    return 0;
 }
 
 static void normalize_movie_rel(const char *in, char *out, size_t out_sz) {
@@ -816,26 +958,40 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
 
     SceAvPlayerInitData init;
     memset(&init, 0, sizeof(init));
-    init.memoryReplacement.objectPointer     = vp;
+    vp->fctx.generation = vp->generation;
+    memset(&vp->memory, 0, sizeof(vp->memory));
+    init.memoryReplacement.objectPointer     = &vp->memory;
     init.memoryReplacement.allocate          = avp_alloc;
     init.memoryReplacement.deallocate        = avp_free;
     init.memoryReplacement.allocateTexture   = avp_alloc_tex;
     init.memoryReplacement.deallocateTexture = avp_free_tex;
-    // Use custom fileReplacement only when streaming a STORED entry from inside the OBB;
-    // standalone files in movie_vita/ use SceAvPlayer's native OS file reader directly.
-    if (vp->fctx.data_offset > 0) {
+    SceIoStat marker;
+    int preload = vp->is_title_bg && !vp->fctx.data_offset &&
+                  sceIoGetstat(DATA_PATH "video_preload.flag", &marker) >= 0;
+    int custom = vp->fctx.data_offset || preload ||
+                 sceIoGetstat(DATA_PATH "video_custom.flag", &marker) >= 0;
+    vp->auto_pending = 1;
+    atomic_store(&vp->events, 0);
+    init.eventReplacement.objectPointer = vp;
+    init.eventReplacement.eventCallback = video_event;
+    if (preload)
+        preload_title(&vp->fctx);
+    LOGI("[VIDEO-IO] gen=%u reader=%s auto=%d", vp->generation,
+         vp->fctx.cache ? "RAM" : custom ? "custom" : "native", vp->auto_pending);
+    if (custom) {
         init.fileReplacement.objectPointer   = &vp->fctx;
         init.fileReplacement.open            = avp_file_open;
         init.fileReplacement.close           = avp_file_close;
         init.fileReplacement.readOffset      = avp_file_read_offset;
         init.fileReplacement.size            = avp_file_size;
     }
-    init.basePriority                        = 0xA0;
+    init.basePriority                        = 0x70;
     init.numOutputVideoFrameBuffers          = 2;
-    init.autoStart                           = SCE_FALSE;
+    init.autoStart = SCE_TRUE;
 
     SceAvPlayerHandle h = sceAvPlayerInit(&init);
     if (!avp_valid(h)) {
+        avp_file_force_close(&vp->fctx);
         LOGW("[VIDEO] sceAvPlayerInit failed: 0x%08x", (unsigned)h);
         return -1;
     }
@@ -851,9 +1007,10 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
     if (rc < 0) {
         LOGW("[VIDEO] sceAvPlayerAddSource(\"%s\") failed: 0x%08x", src_url, (unsigned)rc);
         sceAvPlayerClose(h);
+        avp_file_force_close(&vp->fctx);
         return -1;
     }
-    sceAvPlayerSetLooping(h, vp->looping ? SCE_TRUE : SCE_FALSE);
+    LOGI("[VIDEO] initial loop=%d rc=%x", vp->looping, sceAvPlayerSetLooping(h, vp->looping ? SCE_TRUE : SCE_FALSE));
     vp->avp = h;
     vp->avp_active = 1;
     vp->using_fallback = 0;
@@ -862,7 +1019,8 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
     SceAvPlayerStreamInfo sinfo;
     memset(&sinfo, 0, sizeof(sinfo));
     if (sceAvPlayerGetStreamInfo(h, 0, &sinfo) == 0) {
-        if (sinfo.duration > 0) vp->duration_ms = (uint32_t)sinfo.duration;
+        if (sinfo.type == SCE_AVPLAYER_VIDEO && sinfo.duration && sinfo.duration <= UINT32_MAX)
+            vp->duration_ms = vp->video_ms = (unsigned)sinfo.duration;
         if (sinfo.type == SCE_AVPLAYER_VIDEO && sinfo.details.video.width > 0) {
             int sw = (int)sinfo.details.video.width;
             int sh = (int)sinfo.details.video.height;
@@ -874,10 +1032,12 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
     // Start cutscene audio pump thread for non-title videos (titlescreen.mp4 has no audio track)
     if (!vp->is_title_bg) {
         vp->audio_stop = 0;
-        vp->audio_tid = sceKernelCreateThread("avp_audio", avp_audio_thread, 0x10000100, 0x10000, 0, egl_shim_audio_cpu_mask(), NULL);
+        vp->audio_tid = sceKernelCreateThread("avp_audio", avp_audio_thread, 0x68, 0x10000, 0, SCE_KERNEL_CPU_MASK_USER_1, NULL);
+        LOGI("[VIDEO] audio create=%x", vp->audio_tid);
         if (vp->audio_tid >= 0) {
             VitaVideoPlayer *arg = vp;
             int rc = sceKernelStartThread(vp->audio_tid, sizeof(arg), &arg);
+            LOGI("[VIDEO] audio start=%x", rc);
             if (rc < 0) {
                 LOGE("[VIDEO] Failed to start audio thread: 0x%08x", (unsigned)rc);
                 sceKernelDeleteThread(vp->audio_tid);
@@ -892,7 +1052,7 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
 
 static void do_load_player(VitaVideoPlayer *vp) {
     if (!vp) return;
-    stop_avplayer(vp);
+    if (stop_avplayer(vp) < 0) return;
 
     char rel[256];
     normalize_movie_rel(vp->filename, rel, sizeof(rel));
@@ -900,6 +1060,16 @@ static void do_load_player(VitaVideoPlayer *vp) {
     vp->out_w = DEFAULT_OUT_W;
     vp->out_h = DEFAULT_OUT_H;
     vp->frames_decoded = 0;
+    vp->generation = ++video_generation;
+    vp->video_ms = 0;
+    vp->meta_attempts = 0;
+    vp->next_summary = 0;
+    vp->last_active = -1;
+    atomic_store(&vp->pcm_count, 0);
+    atomic_store(&vp->audio_pts, 0);
+    SceIoStat marker;
+    vp->baseline = sceIoGetstat(DATA_PATH "video_baseline.flag", &marker) >= 0;
+    LOGI("[VIDEO] issue1-r4 gen=%u baseline=%d", vp->generation, vp->baseline);
     vp->last_frame_ts = UINT64_MAX;
     vp->duration_ms = vp->is_title_bg ? 52000 : 10000;
     vp->pos_ms = 0;
@@ -963,57 +1133,128 @@ static void check_fallback_cutscene_end(VitaVideoPlayer *vp) {
     }
 }
 
+static void video_poll(VitaVideoPlayer *vp, int frame, int miss) {
+    uint64_t now = sceKernelGetProcessTimeWide();
+    int active = !!sceAvPlayerIsActive(vp->avp);
+    VideoWatch *w = &vp->watch;
+    int waiting = w->waiting;
+    if (frame && w->have_pts && vp->last_frame_ts < w->pts)
+        LOGI("[VIDEO] gen=%u PTS wrap %llu -> %llu", vp->generation,
+             (unsigned long long)w->pts, (unsigned long long)vp->last_frame_ts);
+    if ((frame && vp->frames_decoded == 1) ||
+        (!vp->video_ms && vp->meta_attempts < 5 && now >= vp->next_summary)) {
+        ++vp->meta_attempts;
+        video_metadata(vp);
+    }
+    VideoDecision action = video_watch_poll(w, now, frame, vp->last_frame_ts, active,
+                                             vp->looping, vp->video_ms);
+    if (now >= vp->next_summary || active != vp->last_active || waiting != w->waiting || action >= VW_FINISH) {
+        LOGI("[VIDEO] gen=%u elapsed=%u active=%d miss=%d action=%d frames=%u pts=%u clock=%u duration=%u pcm=%u audio_pts=%u",
+             vp->generation, (unsigned)((now - vp->play_start_us)/1000), active, miss, action,
+             vp->frames_decoded, (unsigned)w->pts, (unsigned)sceAvPlayerCurrentTime(vp->avp),
+             vp->video_ms, atomic_load(&vp->pcm_count), atomic_load(&vp->audio_pts));
+        vp->last_active = active;
+        vp->next_summary = now + 1000000;
+    }
+    if (vp->baseline) {
+        // A/B control for the original inactive-poll decision.
+        if (miss && vp->frames_decoded && !active) {
+            if (vp->looping) {
+                vp->last_frame_ts = UINT64_MAX;
+                int rc = sceAvPlayerJumpToTime(vp->avp, 0);
+                LOGI("[VIDEO] baseline rewind=%x start=%x", rc, sceAvPlayerStart(vp->avp));
+            } else {
+                LOGI("[VIDEO] baseline END");
+                vp->status = VIDEO_STATE_END;
+            }
+            return;
+        }
+        if (vp->frames_decoded || now - vp->play_start_us < 2000000) return;
+        action = VW_FAIL;
+    }
+    if (action == VW_FINISH) {
+        LOGI("[VIDEO] confirmed EOF gen=%u frames=%u", vp->generation, vp->frames_decoded);
+        vp->pos_ms = vp->video_ms;
+        vp->status = VIDEO_STATE_END;
+    } else if (action == VW_RETRY) {
+        // Never rewind an ordinary underrun. Only restart an inactive player.
+        unsigned target = w->have_pts ? (unsigned)w->pts : vp->pos_ms;
+        int seek = w->have_pts ? sceAvPlayerJumpToTime(vp->avp, target) : 0;
+        int start = active ? 0 : sceAvPlayerStart(vp->avp);
+        LOGW("[VIDEO] recovery target=%u seek_requested=%d seek=%x start_requested=%d rc=%x", target, w->have_pts, seek, !active, start);
+    } else if (action == VW_FAIL) {
+        LOGW("[VIDEO] stalled gen=%u title=%d frames=%u", vp->generation, vp->is_title_bg, vp->frames_decoded);
+        if (stop_avplayer(vp) < 0) return;
+        if (vp->is_title_bg) {
+            rgba_lock();
+            if (load_static_fallback(vp, DATA_PATH "movie_vita/titlescreen_bg.vbg") < 0)
+                generate_procedural_fallback(vp);
+            rgba_unlock();
+            vp->using_fallback = 1;
+        } else vp->status = VIDEO_STATE_END;
+    }
+}
+
+// AddSource may still be preparing the stream at Unity Play. Retry a
+// rejected Start on later render ticks without seeking an unopened stream.
+static void request_video_start(VitaVideoPlayer *vp, uint64_t now) {
+    int rc = sceAvPlayerStart(vp->avp);
+    unsigned attempt = ++vp->start_attempts;
+    LOGI("[VIDEO] gen=%u start attempt=%u rc=%x", vp->generation, attempt, rc);
+    vp->retry_start_us = video_start_retry(now, attempt, rc);
+    if (rc >= 0 && vp->pending_seek_ms) {
+        int seek = sceAvPlayerJumpToTime(vp->avp, vp->pending_seek_ms);
+        LOGI("[VIDEO] play seek=%u rc=%x", vp->pending_seek_ms, seek);
+        vp->pending_seek_ms = 0;
+    }
+}
+
 static void do_update_texture(VitaVideoPlayer *vp) {
     if (!vp) return;
 
     if (avp_valid(vp->avp) && vp->status == VIDEO_STATE_PLAYING) {
-        SceAvPlayerFrameInfo vinfo;
-        memset(&vinfo, 0, sizeof(vinfo));
-        if (sceAvPlayerGetVideoData(vp->avp, &vinfo) && vinfo.pData &&
-            vinfo.details.video.width > 0 && vinfo.details.video.height > 0) {
-            if (vp->frames_decoded > 0 && vinfo.timeStamp != 0 && vinfo.timeStamp == vp->last_frame_ts) {
-                // Same decoded frame already converted & uploaded (e.g. 24-30fps video on 60Hz render)
-            } else {
-                int sw = (int)vinfo.details.video.width;
-                int sh = (int)vinfo.details.video.height;
-                if (vp->frames_decoded == 0) {
-                    LOGI("[VIDEO] First decoded SceAvPlayer frame! id=%d src=%dx%d -> out=%dx%d ts=%llu",
-                         vp->id, sw, sh, vp->out_w, vp->out_h, (unsigned long long)vinfo.timeStamp);
-                }
-                rgba_lock();
-                if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0) {
-                    convert_nv12_to_rgba(vinfo.pData, sw, sh, vp->rgba_buf, vp->out_w, vp->out_h);
-                    vp->last_frame_ts = vinfo.timeStamp;
-                    vp->frame_dirty = 1;
-                    vp->frames_decoded++;
-                    vp->pos_ms = (uint32_t)vinfo.timeStamp;
-                }
-                rgba_unlock();
-            }
-        } else {
+        unsigned events = atomic_exchange(&vp->events, 0);
+        if (events) LOGI("[VIDEO] gen=%u event_mask=0x%x", vp->generation, events);
+        // Chaos Legion treats event 3 as READY and reapplies the title loop here.
+        if ((events & (1u << 3)) && vp->looping) {
+            int rc = sceAvPlayerSetLooping(vp->avp, SCE_TRUE);
+            LOGI("[VIDEO] gen=%u READY loop rc=%x", vp->generation, rc);
+        }
+        if (vp->retry_start_us) {
             uint64_t now = sceKernelGetProcessTimeWide();
-            if (vp->frames_decoded > 0 && !sceAvPlayerIsActive(vp->avp)) {
-                if (vp->looping) {
-                    vp->last_frame_ts = UINT64_MAX;
-                    sceAvPlayerJumpToTime(vp->avp, 0);
-                    sceAvPlayerStart(vp->avp);
-                } else {
-                    LOGI("[VIDEO] Playback finished naturally (id=%d, frames=%u)", vp->id, vp->frames_decoded);
-                    vp->status = VIDEO_STATE_END;
-                }
-            } else if (vp->frames_decoded == 0 && vp->play_start_us > 0 && (now - vp->play_start_us) > 2000000ULL) {
-                // No frames after 2s (e.g. Vita3K stubbed AvPlayer or unsupported profile)
-                if (vp->is_title_bg) {
-                    LOGW("[VIDEO] SceAvPlayer produced 0 frames after 2s on titlescreen -> keeping static bg");
-                    stop_avplayer(vp);
-                    vp->using_fallback = 1;
-                } else {
-                    LOGW("[VIDEO] SceAvPlayer produced 0 frames after 2s on cutscene -> transitioning to END");
-                    stop_avplayer(vp);
-                    vp->status = VIDEO_STATE_END;
-                }
+            if (now >= vp->retry_start_us) {
+                if (sceAvPlayerIsActive(vp->avp)) vp->retry_start_us = 0;
+                else request_video_start(vp, now);
             }
         }
+        SceAvPlayerFrameInfo vinfo;
+        memset(&vinfo, 0, sizeof(vinfo));
+        int got = sceAvPlayerGetVideoData(vp->avp, &vinfo);
+        int miss = 0;
+        if (!got) miss = 1;
+        else if (!vinfo.pData) miss = 2;
+        else if (!vinfo.details.video.width || !vinfo.details.video.height) miss = 3;
+        int frame = 0;
+        if (!miss && vinfo.timeStamp != vp->last_frame_ts) {
+            int sw = (int)vinfo.details.video.width;
+            int sh = (int)vinfo.details.video.height;
+            if (vp->frames_decoded == 0) {
+                LOGI("[VIDEO] First decoded SceAvPlayer frame! id=%d src=%dx%d -> out=%dx%d ts=%llu",
+                     vp->id, sw, sh, vp->out_w, vp->out_h, (unsigned long long)vinfo.timeStamp);
+            }
+            rgba_lock();
+            if (ensure_rgba_buf(vp, vp->out_w, vp->out_h) == 0) {
+                convert_nv12_to_rgba(vinfo.pData, sw, sh, vp->rgba_buf, vp->out_w, vp->out_h);
+                vp->last_frame_ts = vinfo.timeStamp;
+                vp->frame_dirty = 1;
+                vp->frames_decoded++;
+                vp->pos_ms = (uint32_t)vinfo.timeStamp;
+            }
+            rgba_unlock();
+            frame = vp->last_frame_ts == vinfo.timeStamp;
+        }
+        if (frame) vp->retry_start_us = 0;
+        video_poll(vp, frame, miss);
     } else if (vp->using_fallback && !vp->is_title_bg && vp->status == VIDEO_STATE_PLAYING) {
         check_fallback_cutscene_end(vp);
     }
@@ -1054,13 +1295,13 @@ static void video_render_event_cb(int event_id) {
             do_update_texture(vp);
             break;
         case 4: // UnLoad
-            stop_avplayer(vp);
+            if (stop_avplayer(vp) < 0) return;
             release_rgba_buf(vp);
             vp->status = VIDEO_STATE_NOT_READY;
             vp->load_done = 0;
             break;
         case 5: // Destroy
-            stop_avplayer(vp);
+            if (stop_avplayer(vp) < 0) return;
             release_rgba_buf(vp);
             vp->status = VIDEO_STATE_NOT_READY;
             vp->load_done = 0;
@@ -1115,8 +1356,8 @@ jobject video_vita_create_obj(void) {
             return (jobject)vp;
         }
     }
-    LOGW("[VIDEO] All %d player slots in use; reusing slot 1", MAX_VIDEO_PLAYERS);
-    return (jobject)&g_players[0];
+    LOGW("[VIDEO] All %d player slots in use", MAX_VIDEO_PLAYERS);
+    return NULL;
 }
 
 int video_vita_is_player_obj(jobject obj) {
@@ -1166,7 +1407,7 @@ void video_vita_set_looping(jobject obj, int looping) {
     if (!vp) return;
     vp->looping = looping ? 1 : 0;
     if (avp_valid(vp->avp)) {
-        sceAvPlayerSetLooping(vp->avp, vp->looping ? SCE_TRUE : SCE_FALSE);
+        LOGI("[VIDEO] set loop=%d rc=%x", vp->looping, sceAvPlayerSetLooping(vp->avp, vp->looping ? SCE_TRUE : SCE_FALSE));
     }
 }
 
@@ -1236,7 +1477,12 @@ void video_vita_set_seek_pos(jobject obj, jint ms) {
     vp->pos_ms = (ms > 0) ? (uint32_t)ms : 0u;
     vp->last_frame_ts = UINT64_MAX;
     if (avp_valid(vp->avp)) {
-        sceAvPlayerJumpToTime(vp->avp, (uint64_t)vp->pos_ms);
+        video_watch_reset(&vp->watch, sceKernelGetProcessTimeWide());
+        if (vp->retry_start_us) {
+            vp->pending_seek_ms = vp->pos_ms;
+            return;
+        }
+        LOGI("[VIDEO] explicit seek=%u rc=%x", vp->pos_ms, sceAvPlayerJumpToTime(vp->avp, vp->pos_ms));
     }
 }
 
@@ -1244,11 +1490,19 @@ void video_vita_play(jobject obj, jint ms) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
     LOGI("[VIDEO] Play(id=%d, ms=%d, avp=0x%08x, fallback=%d)", vp->id, (int)ms, (unsigned)vp->avp, vp->using_fallback);
-    if (avp_valid(vp->avp)) {
-        if (ms > 0) sceAvPlayerJumpToTime(vp->avp, (uint64_t)ms);
-        sceAvPlayerStart(vp->avp);
-    }
+    vp->start_attempts = 0;
+    vp->retry_start_us = 0;
+    vp->pending_seek_ms = ms > 0 ? (unsigned)ms : 0;
     vp->play_start_us = sceKernelGetProcessTimeWide();
+    vp->pos_ms = ms > 0 ? (unsigned)ms : 0;
+    video_watch_reset(&vp->watch, vp->play_start_us);
+    if (avp_valid(vp->avp)) {
+        if (vp->auto_pending) {
+            vp->auto_pending = 0;
+            if (vp->pending_seek_ms)
+                LOGI("[VIDEO] auto seek rc=%x", sceAvPlayerJumpToTime(vp->avp, vp->pending_seek_ms));
+        } else request_video_start(vp, vp->play_start_us);
+    }
     vp->status = VIDEO_STATE_PLAYING;
     vp->last_frame_ts = UINT64_MAX;
     vp->frame_dirty = 1;
@@ -1259,28 +1513,31 @@ void video_vita_play(jobject obj, jint ms) {
 void video_vita_pause(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
-    if (avp_valid(vp->avp)) sceAvPlayerPause(vp->avp);
+    if (avp_valid(vp->avp)) LOGI("[VIDEO] Pause rc=%x", sceAvPlayerPause(vp->avp));
     if (vp->status == VIDEO_STATE_PLAYING) vp->status = VIDEO_STATE_PAUSED;
 }
 
 void video_vita_replay(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
-    if (avp_valid(vp->avp)) sceAvPlayerResume(vp->avp);
+    if (avp_valid(vp->avp)) LOGI("[VIDEO] Resume rc=%x", sceAvPlayerResume(vp->avp));
+    vp->watch.progress_us = sceKernelGetProcessTimeWide();
+    vp->watch.inactive_us = 0;
+    vp->watch.waiting = 0;
     vp->status = VIDEO_STATE_PLAYING;
 }
 
 void video_vita_stop(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
-    if (avp_valid(vp->avp)) sceAvPlayerStop(vp->avp);
+    if (avp_valid(vp->avp)) LOGI("[VIDEO] Stop rc=%x", sceAvPlayerStop(vp->avp));
     vp->status = VIDEO_STATE_STOPPED;
 }
 
 void video_vita_reset(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
-    stop_avplayer(vp);
+    if (stop_avplayer(vp) < 0) return;
     vp->status = VIDEO_STATE_NOT_READY;
     vp->load_done = 0;
 }
@@ -1289,7 +1546,7 @@ void video_vita_unload(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
     LOGI("[VIDEO] UnLoad(id=%d)", vp->id);
-    stop_avplayer(vp);
+    if (stop_avplayer(vp) < 0) return;
     release_rgba_buf(vp);
     vp->status = VIDEO_STATE_NOT_READY;
     vp->load_done = 0;
@@ -1299,7 +1556,7 @@ void video_vita_destroy(jobject obj) {
     VitaVideoPlayer *vp = player_from_obj(obj);
     if (!vp) return;
     LOGI("[VIDEO] Destroy(id=%d)", vp->id);
-    stop_avplayer(vp);
+    if (stop_avplayer(vp) < 0) return;
     release_rgba_buf(vp);
     vp->status = VIDEO_STATE_NOT_READY;
     vp->load_done = 0;
