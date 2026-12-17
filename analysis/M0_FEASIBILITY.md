@@ -59,7 +59,7 @@ Both `libil2cpp.so` and `global-metadata.dat` (plus `classes.dex`) are wrapped b
 
 ### 3.1 CPU & Float ABI
 - `libmain.so`, `libunity.so`, `libil2cpp.so`: **ELF32 ARMv7-A (`cortex-a8`), VFPv3 + NEONv1, `soft-float ABI` (`Tag_ABI_HardFP_use: Deprecated`, `Flags: 0x5000200`)**.
-- **Important build note**: `~/vitasdk/arm-vita-eabi/lib/libvitaGL.a` currently installed is compiled with hard-float ABI (`Tag_ABI_VFP_args: VFP registers`). Following `PORT_PLAN.md` §5 (9mm-vita / asphalt8-vita), we should either compile our loader with `-mfloat-abi=softfp` against a `SOFTFP_ABI=1` build of `vitaGL`, or annotate every guest-callable float shim with `__attribute__((pcs("aapcs")))`. Building `third_party/vitaGL` with `SOFTFP_ABI=1 NO_DEBUG=1` (as in 9mm/asphalt8) is cleaner and eliminates ABI mismatch bugs across all `libm` and `GLES` functions.
+- **Important build note**: `~/vitasdk/arm-vita-eabi/lib/libvitaGL.a` currently installed is compiled with hard-float ABI (`Tag_ABI_VFP_args: VFP registers`). Following the approach used by 9mm-vita and asphalt8-vita, we should either compile our loader with `-mfloat-abi=softfp` against a `SOFTFP_ABI=1` build of `vitaGL`, or annotate every guest-callable float shim with `__attribute__((pcs("aapcs")))`. Building `third_party/vitaGL` with `SOFTFP_ABI=1 NO_DEBUG=1` (as in 9mm/asphalt8) is cleaner and eliminates ABI mismatch bugs across all `libm` and `GLES` functions.
 
 ### 3.2 Dynamic Dependencies & Symbol Imports
 | Library | `DT_NEEDED` | UND Imports | Exports | `PT_LOAD` MemSiz |
@@ -86,7 +86,7 @@ Inspection of Unity `Shader` (classID 48) and `Texture2D` (classID 28) objects a
 
 1. **Shaders are GLES3-only (`#version 300 es`, platform ID `9`)** — ZERO GLES2 (platform ID `5`) shader subprograms are shipped in v1.5.6!
    - Decompressing the LZ4 shader blobs (`sharedassets0.assets`, `unity_builtin_extra`) reveals clean Unity HLSLcc `#version 300 es` shaders using standard uniforms (`uniform vec4 hlslcc_mtx4x4unity_ObjectToWorld[4]`), `in`/`out`, `layout(location = 0) out`, and `texture()`.
-   - **Implication**: Contrary to the initial assumption in `PORT_PLAN.md` §2 ("trả về `GL_VERSION` 'OpenGL ES 2.0'"), returning `"OpenGL ES 2.0"` would cause Unity 2018.4 to reject all platform-9 shaders! Instead, we must:
+   - **Implication**: Returning `"OpenGL ES 2.0"` for `GL_VERSION` would cause Unity 2018.4 to reject all platform-9 shaders! Instead, we must:
      - Report `"OpenGL ES 3.0 ..."` (or check if `boot.config` / GLES3 context init works cleanly) so Unity loads the platform-9 `#version 300 es` shaders.
      - Route GLES3 calls (`glGenVertexArrays`, `glBindVertexArray`, `glBindBufferBase/Range`, `glGetUniformBlockIndex`, `glUniformBlockBinding`, `glMapBufferRange`, `glBlitFramebuffer`, `glDraw*Instanced`, `glGetStringi`) directly to `vitaGL` (which **already exports all of these symbols**!).
      - Add a lightweight `#version 300 es` → GLSL 100 / vitaGL-compatible preprocessor in our `glShaderSource` shim (converting `in`/`out` → `attribute`/`varying`, `layout(location=0) out` → `gl_FragColor`, `texture(...)` → `texture2D(...)`, stripping `#version 300 es`) + `VGL_MODE_POSTPONED` + `libshacccg.suprx` shader cache.
