@@ -45,6 +45,9 @@ void vita_overlay_set_viewport(int w, int h);
 void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, const char *detail_line,
                                    const VitaOverlaySavedState *saved);
 
+// Plain black frame + swap: used instead of the boot screen when boot_screen=0
+void vita_overlay_draw_black_frame(const VitaOverlaySavedState *saved);
+
 // Sleek bottom-center shader compilation progress toast (draws on top of current FBO 0; optional swap)
 void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_t misses,
                                      uint32_t last_ms, int do_swap,
@@ -63,6 +66,8 @@ void vita_overlay_draw_perf_hud(float fps, float avg_ms, float max_ms,
 // Clear bottom-center warning when an OBB split asset is incomplete in a mirror OBB (does NOT swap itself)
 void vita_overlay_draw_obb_error_banner(const char *asset_name, const VitaOverlaySavedState *saved);
 
+#define VITA_MENU_ROWS 10
+
 // In-game PS Vita config & unlock menu (opened with L+R+START; drawn right before vglSwapBuffers)
 typedef struct {
     int selected;
@@ -74,6 +79,8 @@ typedef struct {
     int one_hit_kill;
     int show_fps;
     int fps_cap;
+    int loading_overlay;
+    int boot_screen;
     int saved_flash;
 } VitaConfigMenuState;
 

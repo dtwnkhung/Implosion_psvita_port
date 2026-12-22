@@ -463,6 +463,7 @@ typedef struct {
     uint64_t          first_frame_us;
     uint64_t          last_frame_ts;
     uint32_t          frames_decoded;
+    uint32_t          frames_uploaded;
     uint32_t          duration_ms;
     uint32_t          pos_ms;
     uint64_t          play_start_us;
@@ -770,11 +771,15 @@ static int avp_audio_thread(SceSize args, void *argp) {
     uint32_t cur_sr = 0;
     int cur_ch = 0;
     uint32_t cur_aligned = 0;
-    uint8_t *pcm_stage = (uint8_t *)memalign(64, 4096u * 4u);
+    // Keep the last submitted block intact while AudioOut plays its tail.
+    // Each slot fits 4096 stereo S16 frames and stays 64-byte aligned.
+    enum { PCM_SLOT_BYTES = 4096 * 2 * sizeof(int16_t) };
+    uint8_t *pcm_slots = memalign(64, 2 * PCM_SLOT_BYTES);
+    unsigned next_slot = 0;
 
     unsigned errors = 0;
     uint64_t retry_port = 0;
-    if (!pcm_stage) LOGW("[VIDEO] PCM staging allocation failed");
+    if (!pcm_slots) LOGW("[VIDEO] PCM staging allocation failed");
     while (!vp->audio_stop && avp_valid(vp->avp)) {
         if (vp->status != VIDEO_STATE_PLAYING) {
             sceKernelDelayThread(10000);
@@ -814,10 +819,11 @@ static int avp_audio_thread(SceSize args, void *argp) {
                     cur_sr = sr;
                     cur_ch = ch;
                     cur_aligned = aligned_frames;
-                    LOGI("[VIDEO] Audio port opened (sr=%u, ch=%d, frames=%u)", sr, ch, aligned_frames);
+                    LOGI("[VIDEO] Audio port opened (sr=%u, ch=%d, frames=%u, pcm_slots=2)", sr, ch, aligned_frames);
                 }
             }
-            if (port >= 0 && pcm_stage) {
+            if (port >= 0 && pcm_slots) {
+                uint8_t *pcm_stage = pcm_slots + next_slot * PCM_SLOT_BYTES;
                 uint32_t need_bytes = cur_aligned * (uint32_t)(cur_ch * 2);
                 uint32_t copy_bytes = ainfo.details.audio.size;
                 if (copy_bytes > need_bytes) copy_bytes = need_bytes;
@@ -826,7 +832,9 @@ static int avp_audio_thread(SceSize args, void *argp) {
                     memset(pcm_stage + copy_bytes, 0, need_bytes - copy_bytes);
                 }
                 int rc = sceAudioOutOutput(port, pcm_stage);
-                if (rc < 0) {
+                if (rc >= 0) {
+                    next_slot ^= 1u;
+                } else {
                     if (++errors == 1) LOGW("[VIDEO] PCM output failed rc=%x", rc);
                     sceKernelDelayThread((unsigned)(1000000ULL * frames / sr));
                 }
@@ -843,7 +851,7 @@ static int avp_audio_thread(SceSize args, void *argp) {
         LOGI("[VIDEO] Audio port released");
     }
     LOGI("[VIDEO] audio exit pcm=%u errors=%u", atomic_load(&vp->pcm_count), errors);
-    free(pcm_stage);
+    free(pcm_slots);
     diag_unregister_thread();
     return 0;
 }
@@ -942,6 +950,9 @@ static int try_open_avplayer(VitaVideoPlayer *vp, const char *rel) {
                 return -1;
             }
             // Priority 2 (titlescreen): Direct STORED MP4 inside OBB (zero extraction!)
+            // The 720p original needs a ~15 MB texture block, more than the free PHYCONT
+            // seen on hardware, so this usually ends on the static background.
+            LOGW("[VIDEO] movie_vita/%s is missing: run tools/transcode_movies.py --all and copy movie_vita/", rel);
             const ObbMovieEntry *ent = find_obb_movie(rel);
             if (!ent) ent = find_obb_movie(base);
             if (!ent) {
@@ -1060,6 +1071,7 @@ static void do_load_player(VitaVideoPlayer *vp) {
     vp->out_w = DEFAULT_OUT_W;
     vp->out_h = DEFAULT_OUT_H;
     vp->frames_decoded = 0;
+    vp->frames_uploaded = 0;
     vp->generation = ++video_generation;
     vp->video_ms = 0;
     vp->meta_attempts = 0;
@@ -1069,7 +1081,7 @@ static void do_load_player(VitaVideoPlayer *vp) {
     atomic_store(&vp->audio_pts, 0);
     SceIoStat marker;
     vp->baseline = sceIoGetstat(DATA_PATH "video_baseline.flag", &marker) >= 0;
-    LOGI("[VIDEO] issue1-r4 gen=%u baseline=%d", vp->generation, vp->baseline);
+    LOGI("[VIDEO] issue1-r5 gen=%u baseline=%d", vp->generation, vp->baseline);
     vp->last_frame_ts = UINT64_MAX;
     vp->duration_ms = vp->is_title_bg ? 52000 : 10000;
     vp->pos_ms = 0;
@@ -1149,10 +1161,11 @@ static void video_poll(VitaVideoPlayer *vp, int frame, int miss) {
     VideoDecision action = video_watch_poll(w, now, frame, vp->last_frame_ts, active,
                                              vp->looping, vp->video_ms);
     if (now >= vp->next_summary || active != vp->last_active || waiting != w->waiting || action >= VW_FINISH) {
-        LOGI("[VIDEO] gen=%u elapsed=%u active=%d miss=%d action=%d frames=%u pts=%u clock=%u duration=%u pcm=%u audio_pts=%u",
+        LOGI("[VIDEO] gen=%u elapsed=%u active=%d miss=%d action=%d frames=%u pts=%u clock=%u duration=%u pcm=%u audio_pts=%u uploads=%u tex=%u",
              vp->generation, (unsigned)((now - vp->play_start_us)/1000), active, miss, action,
              vp->frames_decoded, (unsigned)w->pts, (unsigned)sceAvPlayerCurrentTime(vp->avp),
-             vp->video_ms, atomic_load(&vp->pcm_count), atomic_load(&vp->audio_pts));
+             vp->video_ms, atomic_load(&vp->pcm_count), atomic_load(&vp->audio_pts),
+             vp->frames_uploaded, vp->gl_tex_id);
         vp->last_active = active;
         vp->next_summary = now + 1000000;
     }
@@ -1263,10 +1276,9 @@ static void do_update_texture(VitaVideoPlayer *vp) {
     if (vp->frame_dirty && vp->gl_tex_id != 0 && vp->rgba_buf) {
         egl_shim_upload_video_rgba(vp->gl_tex_id, vp->out_w, vp->out_h, vp->rgba_buf);
         vp->frame_dirty = 0;
-        static uint32_t upload_cnt = 0;
-        if (++upload_cnt <= 8) {
+        if (++vp->frames_uploaded <= 3) {
             LOGI("[VIDEO] Uploaded RGBA frame #%u to GL tex=%u (%dx%d, decoded=%u, fallback=%d)",
-                 upload_cnt, vp->gl_tex_id, vp->out_w, vp->out_h, vp->frames_decoded, vp->using_fallback);
+                 vp->frames_uploaded, vp->gl_tex_id, vp->out_w, vp->out_h, vp->frames_decoded, vp->using_fallback);
         }
     }
     rgba_unlock();

@@ -356,6 +356,15 @@ void vita_overlay_draw_boot_screen(float progress01, const char *stage_line, con
     glFinish();
 }
 
+void vita_overlay_draw_black_frame(const VitaOverlaySavedState *saved) {
+    if (!g_ovl_ready) return;
+    g_nverts = 0;
+    ovl_rect(0.0f, 0.0f, 960.0f, 544.0f, 0, 0, 0, 255);
+    ovl_flush(saved, 1);
+    vglSwapBuffers(GL_FALSE);
+    glFinish();
+}
+
 void vita_overlay_draw_shader_banner(uint32_t progs_done, uint32_t hits, uint32_t misses,
                                      uint32_t last_ms, int do_swap,
                                      const VitaOverlaySavedState *saved) {
@@ -546,7 +555,7 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
     // Dimmed full-screen backdrop
     ovl_rect(0.0f, 0.0f, 960.0f, 544.0f, 4, 8, 16, 175);
 
-    // Centered sci-fi modal frame (8 options)
+    // Centered sci-fi modal frame (VITA_MENU_ROWS options)
     float px = 120.0f, py = 26.0f, pw = 720.0f, ph = 492.0f;
     ovl_rect(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 56, 188, 255, 235);
     ovl_rect_grad_v(px, py, pw, ph, 10, 20, 38, 246, 6, 12, 24, 248);
@@ -559,7 +568,7 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
     float tw = ovl_text_width(title, 2.15f);
     ovl_text(px + (pw - tw) * 0.5f, py + 13.5f, 2.15f, title, 232, 246, 255, 255);
 
-    static const char *k_labels[8] = {
+    static const char *k_labels[VITA_MENU_ROWS] = {
         "UNLOCK FULL VERSION (NO TRIAL)",
         "UNLOCK ALL STAGES & WARMECHS",
         "UNLOCK ALL SKILLS & MAX STATS",
@@ -567,9 +576,11 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
         "NO SKILL ENERGY COST",
         "ONE HIT KILL",
         "SHOW FPS / RAM HUD",
-        "FPS CAP"
+        "FPS CAP",
+        "PORT LOADING BANNER",
+        "PORT BOOT SCREEN (NEXT LAUNCH)"
     };
-    const char *vals[8] = {
+    const char *vals[VITA_MENU_ROWS] = {
         m->unlock_full_version     ? "ON"     : "OFF",
         m->unlock_all_progress     ? "ON"     : "OFF",
         m->unlock_all_skills_stats ? "ON"     : "OFF",
@@ -577,9 +588,11 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
         m->no_skill_energy_cost    ? "ON"     : "OFF",
         m->one_hit_kill            ? "ON"     : "OFF",
         m->show_fps                ? "ON"     : "OFF",
-        (m->fps_cap == 30)         ? "30 FPS" : "60 FPS"
+        (m->fps_cap == 30)         ? "30 FPS" : "60 FPS",
+        m->loading_overlay         ? "ON"     : "OFF",
+        m->boot_screen             ? "ON"     : "OFF"
     };
-    int active[8] = {
+    int active[VITA_MENU_ROWS] = {
         m->unlock_full_version != 0,
         m->unlock_all_progress != 0,
         m->unlock_all_skills_stats != 0,
@@ -587,13 +600,15 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
         m->no_skill_energy_cost != 0,
         m->one_hit_kill != 0,
         m->show_fps != 0,
-        m->fps_cap == 30
+        m->fps_cap == 30,
+        m->loading_overlay != 0,
+        m->boot_screen != 0
     };
 
     float row_y0 = py + 56.0f;
-    float row_h  = 40.0f;
-    float row_gap = 5.0f;
-    for (int i = 0; i < 8; i++) {
+    float row_h  = 32.0f;
+    float row_gap = 4.0f;
+    for (int i = 0; i < VITA_MENU_ROWS; i++) {
         float ry = row_y0 + (float)i * (row_h + row_gap);
         int sel = (m->selected == i);
         if (sel) {
@@ -608,7 +623,7 @@ void vita_overlay_draw_config_menu(const VitaConfigMenuState *m, const VitaOverl
         uint8_t lr = sel ? 245 : 195;
         uint8_t lg = sel ? 252 : 215;
         uint8_t lb = sel ? 255 : 235;
-        ovl_text(px + 38.0f, ry + 13.5f, 1.8f, k_labels[i], lr, lg, lb, 255);
+        ovl_text(px + 38.0f, ry + 9.5f, 1.8f, k_labels[i], lr, lg, lb, 255);
 
         // Right-aligned status pill
         float pill_w = 112.0f, pill_h = 26.0f;

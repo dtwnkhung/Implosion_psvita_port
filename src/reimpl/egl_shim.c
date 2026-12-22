@@ -74,8 +74,10 @@ void vgl_diagnostics_window(unsigned *gc, unsigned *fail);
 static volatile unsigned g_completed_swaps = 0;
 int egl_shim_scene_trace_ready(void) { return g_cfg_scene_trace && __atomic_load_n(&g_completed_swaps, __ATOMIC_RELAXED) != 0; }
 static int          g_cfg_video_en    = 1;
+static int          g_cfg_loading_overlay = 1; // 0 = hide the port's in-game loading / shader banners
+static int          g_cfg_boot_screen = 1; // 0 = plain black screen while the port boots
 static int          g_cfg_render_scale = 100; // 100 = 960x544 (native Vita), 75 = 720x408, 67 = 640x368
-static int          g_cfg_unlock_full_version = 0; // 1 = offline Full Version (3 IAPManager* hooks)
+static int          g_cfg_unlock_full_version = 1; // 1 (default) = offline Full Version (3 IAPManager* hooks)
 static int          g_cfg_unlock_all_progress = 0; // 1 = unlock all chapters/stages/modes/Warmechs (12 hooks)
 static int          g_cfg_unlock_all_skills_stats = 0; // 1 = max Warmech Lv30 stats, 9999999 Credits & unlock all ARK skills/chips in shop
 static int          g_cfg_no_skill_cooldown = 0; // 1 = use active skills with 0 cooldown (no OVERHEAT)
@@ -151,6 +153,8 @@ static void load_runtime_config(void) {
                 else if (strcmp(line, "scratch_trim") == 0) g_cfg_scratch_trim = (v != 0);
                 else if (strcmp(line, "cache_trim_kb") == 0) g_cfg_cache_trim_kb = v < 0 ? 0 : (v > 4096 ? 4096 : v);
                 else if (strncmp(line, "video_enabled", 13) == 0) g_cfg_video_en = (v != 0);
+                else if (strcmp(line, "loading_overlay") == 0) g_cfg_loading_overlay = (v != 0);
+                else if (strcmp(line, "boot_screen") == 0) g_cfg_boot_screen = (v != 0);
                 else if (strncmp(line, "render_scale", 12) == 0) {
                     if (v >= 50 && v <= 100) req_scale = v;
                 } else if (strncmp(line, "unlock_full_version", 19) == 0) g_cfg_unlock_full_version = (v != 0);
@@ -164,6 +168,7 @@ static void load_runtime_config(void) {
         line = nl;
     }
     apply_render_scale_dims(req_scale);
+    LOGI("[CFG] opt loading_overlay=%d boot_screen=%d", g_cfg_loading_overlay, g_cfg_boot_screen);
     LOGI("[CFG] Loaded config.ini: show_fps=%d fps_cap=%d max_tex_dim=%d max_3d_tex_dim=%d video_enabled=%d render_scale=%d (req=%d -> %dx%d) unlock_full_version=%d unlock_all_progress=%d unlock_all_skills_stats=%d no_skill_cd=%d no_skill_energy=%d one_hit_kill=%d",
          g_show_perf_hud, g_cfg_fps_cap, (int)g_cfg_max_tex_dim, (int)g_cfg_max_3d_tex_dim, g_cfg_video_en,
          g_cfg_render_scale, req_scale, g_disp_w, g_disp_h,
@@ -269,6 +274,8 @@ static void save_runtime_config(void) {
                      "max_tex_dim=%d\n"
                      "max_3d_tex_dim=%d\n"
                      "video_enabled=%d\n"
+                     "loading_overlay=%d\n"
+                     "boot_screen=%d\n"
                      "unlock_full_version=%d\n"
                      "unlock_all_progress=%d\n"
                      "unlock_all_skills_stats=%d\n"
@@ -282,6 +289,8 @@ static void save_runtime_config(void) {
                      (int)g_cfg_max_tex_dim,
                      (int)g_cfg_max_3d_tex_dim,
                      g_cfg_video_en ? 1 : 0,
+                     g_cfg_loading_overlay,
+                     g_cfg_boot_screen,
                      g_cfg_unlock_full_version ? 1 : 0,
                      g_cfg_unlock_all_progress ? 1 : 0,
                      g_cfg_unlock_all_skills_stats ? 1 : 0,
@@ -322,13 +331,13 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
     }
     if (newly_pressed & SCE_CTRL_UP) {
         int s = g_menu_selected - 1;
-        if (s < 0) s = 7;
+        if (s < 0) s = VITA_MENU_ROWS - 1;
         g_menu_selected = s;
         return;
     }
     if (newly_pressed & SCE_CTRL_DOWN) {
         int s = g_menu_selected + 1;
-        if (s > 7) s = 0;
+        if (s >= VITA_MENU_ROWS) s = 0;
         g_menu_selected = s;
         return;
     }
@@ -365,6 +374,12 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
             case 7:
                 g_cfg_fps_cap = (g_cfg_fps_cap == 30) ? 0 : 30;
                 break;
+            case 8:
+                g_cfg_loading_overlay = !g_cfg_loading_overlay;
+                break;
+            case 9:
+                g_cfg_boot_screen = !g_cfg_boot_screen;
+                break;
             default:
                 break;
         }
@@ -383,6 +398,13 @@ void egl_shim_menu_handle_input(uint32_t newly_pressed) {
 static GLsizei g_st_vp_w, g_st_vp_h, g_st_sc_w, g_st_sc_h;
 
 static void on_obb_io_activity(uint64_t now_us);
+
+// boot_screen=0 still presents (and swaps) every boot frame, just in plain black.
+static void draw_boot_screen(float progress01, const char *stage, const char *detail,
+                             const VitaOverlaySavedState *saved) {
+    if (g_cfg_boot_screen) vita_overlay_draw_boot_screen(progress01, stage, detail, saved);
+    else vita_overlay_draw_black_frame(saved);
+}
 
 void egl_shim_ensure_vgl_init(void) {
     if (g_vgl_inited) return;
@@ -467,12 +489,12 @@ void egl_shim_ensure_vgl_init(void) {
     }
     vita_overlay_set_viewport(g_disp_w, g_disp_h);
     vita_overlay_init();
-    vita_overlay_draw_boot_screen(0.04f, "INITIALIZING GRAPHICS", "VITAGL + SHADER CACHE", NULL);
+    draw_boot_screen(0.04f, "INITIALIZING GRAPHICS", "VITAGL + SHADER CACHE", NULL);
 }
 
 void egl_shim_boot_progress(float progress01, const char *stage, const char *detail) {
     if (!g_vgl_inited || g_unity_gl_started) return;
-    vita_overlay_draw_boot_screen(progress01, stage, detail, NULL);
+    draw_boot_screen(progress01, stage, detail, NULL);
 }
 
 // Report OpenGL ES 3.0 so Unity 2018.4 loads platform-9 (#version 300 es) shaders,
@@ -1056,10 +1078,10 @@ static void gl_shim_LinkProgram(GLuint program) {
             snprintf(detail, sizeof(detail), "SHADERS: %u  (CACHED: %u  COMPILED: %u)",
                      (unsigned)idx, (unsigned)g_shader_cache_hits, (unsigned)g_shader_cache_misses);
             float p = 0.84f + 0.14f * ((float)(idx < 8 ? idx : 8) / 8.0f);
-            vita_overlay_draw_boot_screen(p, "COMPILING SHADERS", detail, &st);
+            draw_boot_screen(p, "COMPILING SHADERS", detail, &st);
             g_last_shader_ovl_us = now;
         }
-    } else if ((g_load_ui_active || g_last_frame_draws < 20u) && is_miss &&
+    } else if (g_cfg_loading_overlay && (g_load_ui_active || g_last_frame_draws < 20u) && is_miss &&
                (now - g_last_shader_ovl_us) >= 250000ULL) {
         VitaOverlaySavedState st;
         capture_overlay_state(&st);
@@ -1820,7 +1842,7 @@ static void capture_overlay_state(VitaOverlaySavedState *out);
 
 static void maybe_draw_blocking_load_overlay(int count_tex) {
     if (count_tex) g_load_tex_uploads++;
-    if (g_in_load_ovl) return;
+    if (!g_cfg_loading_overlay || g_in_load_ovl) return;
     if (!g_unity_gl_started || g_swap_cnt < 2) return;
     if (g_gl_thread_id < 0 || sceKernelGetThreadId() != g_gl_thread_id) return;
     uint64_t now = sceKernelGetProcessTimeWide();
@@ -4339,7 +4361,7 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
             char detail[96];
             snprintf(detail, sizeof(detail), "SHADERS: %u  (CACHED: %u  NEW: %u)",
                      (unsigned)g_prog_link_cnt, (unsigned)g_shader_cache_hits, (unsigned)g_shader_cache_misses);
-            vita_overlay_draw_boot_screen(0.95f, "STARTING IMPLOSION", detail, &st);
+            draw_boot_screen(0.95f, "STARTING IMPLOSION", detail, &st);
             test_harness_before_swap(idx);
             return EGL_TRUE;
         }
@@ -4481,7 +4503,7 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 
     // L5/P3: draw animated Implosion loading banner during empty black frames or active asset loads
     // (works even when Unity keeps rendering a 4..18 draw UI/title backdrop while loading!)
-    if (idx >= 10 &&
+    if (g_cfg_loading_overlay && idx >= 10 &&
         ((g_empty_frames >= 12 && !vid_playing) || (draws_this_frame < 20 && now < g_load_activity_until_us))) {
         if (now > g_last_load_ovl_us && (now - g_last_load_ovl_us) >= 140000ULL) {
             g_last_load_ovl_us = now;
@@ -4531,6 +4553,8 @@ EGLBoolean egl_shim_SwapBuffers(EGLDisplay dpy, EGLSurface surface) {
         ms.one_hit_kill            = g_cfg_one_hit_kill;
         ms.show_fps                = g_show_perf_hud;
         ms.fps_cap                 = g_cfg_fps_cap;
+        ms.loading_overlay         = g_cfg_loading_overlay;
+        ms.boot_screen             = g_cfg_boot_screen;
         ms.saved_flash             = (now < g_menu_saved_until_us) ? 1 : 0;
         vita_overlay_draw_config_menu(&ms, &st);
     }

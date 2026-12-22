@@ -48,7 +48,7 @@ Full PS Vita controls and front touchscreen are supported:
 | **START** | Pause menu |
 | **SELECT** | Back / Pause menu |
 | **L + R + SELECT** | Toggle live FPS / Frame-Time / RAM HUD |
-| **L + R + START** | Open/close in-game **PS Vita Menu** (Trainer options, FPS HUD, 30/60 FPS cap — auto-saved to `config.ini`) |
+| **L + R + START** | Open/close in-game **PS Vita Menu** (Trainer options, FPS HUD, 30/60 FPS cap, port loading screens — auto-saved to `config.ini`) |
 | **Front Touchscreen** | Full multi-touch UI & virtual controls |
 
 ---
@@ -118,14 +118,17 @@ Full PS Vita controls and front touchscreen are supported:
      max_tex_dim=512           # 256..1024 max 2D UI/HUD texture dimension
      max_3d_tex_dim=512        # 128..512 max mipmapped 3D scene texture dimension
      video_enabled=1           # 0 to force static menu fallback instead of SceAvPlayer
-     unlock_full_version=0     # 1 to bypass the Android Trial wall past L01S06 offline
+     loading_overlay=1         # 0 to hide the port's in-game loading / shader-compile banners
+     boot_screen=1             # 0 to show a plain black screen while the port boots
+     unlock_full_version=1     # default 1: no Android Trial wall past L01S06; 0 to keep it
      unlock_all_progress=0     # 1 to unlock all Chapters, stages, Expert/Pilot VR & Warmechs
      unlock_all_skills_stats=0 # 1 to max Warmech Lv30 stats + 9,999,999 Credits & unlock/equip all ARK skills
      no_skill_cooldown=0       # 1 to cast active skills with zero cooldown
      no_skill_energy_cost=0    # 1 to cast active skills without spending Rage energy (works at 0 Rage)
      one_hit_kill=0            # 1 to kill enemies in one hit (Player & Allies protected)
      ```
-     All six Trainer options default to `0` and can be toggled live in-game via `L + R + START`.
+     **Unlock Full Version** defaults to `1`; the other five Trainer options default to `0`. All six can be toggled live in-game via `L + R + START`. An existing `config.ini` keeps the value it already has.
+     The same menu has **Port Loading Banner** and **Port Boot Screen** switches (both ON by default); the boot screen change applies from the next launch.
 
 ---
 
@@ -150,7 +153,7 @@ cmake --build build_vita -j8
 ## Known Limitations
 
 - **Offline-Only Mode**: Google Play Games, Firebase, and In-App Purchases are stubbed offline, so cloud saves, leaderboards, and online store purchases are unavailable.
-- **Video Playback** uses SceAvPlayer. The title can stream from a STORED OBB entry if its transcoded file is missing. Missing cutscenes are skipped. Keep the language subdirectories under `ux0:data/implosion/movie_vita/movie/`. For playback reports, save `ux0:data/implosion/boot.log` before relaunching.
+- **Video Playback** uses SceAvPlayer. Without `movie_vita/` the original 720p title movie usually fails to decode on real hardware (the menu shows a static background with music only) and cutscenes are skipped. Keep the language subdirectories under `ux0:data/implosion/movie_vita/movie/`. For playback reports, save `ux0:data/implosion/boot.log` before relaunching.
 - **Real-Time Shadows**: Dynamic shadow-map lookups are disabled due to `vitaGL` shader/FBO limitations.
 - **OBB Integrity**: Always use a clean, official v1.5.6 OBB — some unofficial `.xapk` mirrors contain re-compressed or corrupted OBB entries.
 

@@ -13,7 +13,7 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(VITA_APP_NAME "Implosion: Never Lose Hope")
 set(VITA_TITLEID  "IMPL00001")
-set(VITA_VERSION  "01.01")
+set(VITA_VERSION  "01.02")
 set(VITA_MKSFOEX_FLAGS "-d ATTRIBUTE2=12" CACHE STRING "vita-mksfoex flags" FORCE)
 
 option(IMPL_TEST_HARNESS "Enable replay.txt input injection and glReadPixels PPM capture (test builds only)" OFF)

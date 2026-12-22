@@ -45,15 +45,17 @@ fps_cap=0             # 0 = unlocked/60Hz vsync, 30 = 30 FPS frame pacer
 max_tex_dim=512       # 256..1024 max 2D UI/HUD texture dimension
 max_3d_tex_dim=512    # 128..512 max mipmapped 3D scene texture dimension
 video_enabled=1       # 0 to force static menu fallback instead of SceAvPlayer
+loading_overlay=1     # 0 = hide the port's in-game loading / shader-compile banners
+boot_screen=1         # 0 = plain black screen while the port boots
 
 # Optional runtime hooks into libil2cpp.so (all disabled by default -> 0 guest binary hooks):
-# Set unlock_full_version=1 to enable offline Full Version past Trial wall (L01S07+, no Google Play Billing on Vita).
+# unlock_full_version is on by default (no Google Play Billing on Vita); set 0 to keep the Trial wall.
 # Set unlock_all_progress=1 to unlock all Chapters, stages, Expert/Pilot VR & Warmechs immediately.
 # Set unlock_all_skills_stats=1 to max Warmech Lv30 stats + 9,999,999 Credits & unlock all ARK skills/chips in shop.
 # Set no_skill_cooldown=1 to cast active skills with zero cooldown (no OVERHEAT wait).
 # Set no_skill_energy_cost=1 to cast active skills without spending Rage energy (works even at 0 Rage).
 # Set one_hit_kill=1 to kill enemies in a single hit (Player & Allies are protected).
-unlock_full_version=0
+unlock_full_version=1
 unlock_all_progress=0
 unlock_all_skills_stats=0
 no_skill_cooldown=0
