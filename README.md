@@ -120,14 +120,13 @@ Full PS Vita controls and front touchscreen are supported:
      video_enabled=1           # 0 to force static menu fallback instead of SceAvPlayer
      loading_overlay=1         # 0 to hide the port's in-game loading / shader-compile banners
      boot_screen=1             # 0 to show a plain black screen while the port boots
-     unlock_full_version=1     # default 1: no Android Trial wall past L01S06; 0 to keep it
      unlock_all_progress=0     # 1 to unlock all Chapters, stages, Expert/Pilot VR & Warmechs
      unlock_all_skills_stats=0 # 1 to max Warmech Lv30 stats + 9,999,999 Credits & unlock/equip all ARK skills
      no_skill_cooldown=0       # 1 to cast active skills with zero cooldown
      no_skill_energy_cost=0    # 1 to cast active skills without spending Rage energy (works at 0 Rage)
      one_hit_kill=0            # 1 to kill enemies in one hit (Player & Allies protected)
      ```
-     **Unlock Full Version** defaults to `1`; the other five Trainer options default to `0`. All six can be toggled live in-game via `L + R + START`. An existing `config.ini` keeps the value it already has.
+     The Trainer options can be toggled live in-game via `L + R + START`.
      The same menu has **Port Loading Banner** and **Port Boot Screen** switches (both ON by default); the boot screen change applies from the next launch.
 
 ---
