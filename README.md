@@ -72,22 +72,23 @@ Full PS Vita controls and front touchscreen are supported:
    Download `implosion_vita.vpk` (`Title ID: IMPL00001`) from [Releases](https://github.com/dtwnkhung/Implosion_psvita_port/releases) (or use `build_vita/implosion_vita.vpk` if building from source) and install it via VitaShell (PS Vita) or Vita3K (`File → Install .vpk`).
 
 2. **Prepare Game Data in One Command (`tools/prepare_data.py`)**:
-   Implosion Android v1.5.6 uses AppGuard runtime packing on `libil2cpp.so` and `global-metadata.dat`, and benefits greatly from converting the compressed OBB to a **100% STORED, 4 KB-aligned** ZIP32 archive. Run the all-in-one helper against your legally owned v1.5.6 Android files (pure Python 3 standard library):
+   Implosion Android v1.5.6 uses AppGuard runtime packing on `libil2cpp.so` and `global-metadata.dat`, and benefits greatly from converting the compressed OBB to a **100% STORED, 4 KB-aligned** ZIP32 archive. Run the all-in-one helper against your legally owned v1.5.6 Android files. Install FFmpeg (with libx264) and Python Pillow first; the movie step needs them, the rest is pure Python 3 standard library:
    ```bash
    # From separate APK + OBB files:
    python3 tools/prepare_data.py \
      --apk     path/to/com.rayark.implosion.apk \
      --obb     path/to/main.200463000.com.rayark.implosion.obb \
      --out-dir out_vita_data/ \
+     --transcode-movies all \
      --write-config
 
    # Or directly from an .xapk archive:
-   python3 tools/prepare_data.py --xapk path/to/implosion_1.5.6.xapk --out-dir out_vita_data/ --write-config
+   python3 tools/prepare_data.py --xapk path/to/implosion_1.5.6.xapk --out-dir out_vita_data/ --transcode-movies all --write-config
    ```
-   The script verifies `v1.5.6` SHA-256 checksums, unpacks `libil2cpp.so` & `global-metadata.dat`, extracts `libmain.so` / `libunity.so` / `assets/bin/`, copies `com.rayark.implosion.apk`, and repacks the OBB to 100% STORED 4 KB-aligned (~6–7 s). Check the summary for `Clean OBB (0 omitted)` to confirm your OBB is intact.
+   The script verifies `v1.5.6` SHA-256 checksums, unpacks `libil2cpp.so` & `global-metadata.dat`, extracts `libmain.so` / `libunity.so` / `assets/bin/`, copies `com.rayark.implosion.apk`, and repacks the OBB to 100% STORED 4 KB-aligned (~6–7 s, not counting movie transcoding). Check the summary for `Clean OBB (0 omitted)` to confirm your OBB is intact.
    *(Advanced users can still invoke `tools/unpack_appguard.py --apk-dir ... --out-dir ...` and `tools/repack_obb.py` individually.)*
 
-   **Cutscenes** require transcoded MP4s. Install FFmpeg with libx264 and Python Pillow, then run the following before copying the data. Without `--all` the script prepares only the title and its static fallback.
+   **Cutscenes** require transcoded MP4s, which `--transcode-movies all` writes to `out_vita_data/movie_vita/`. If FFmpeg or Pillow is missing, the script only prints a warning and finishes without them. To create or redo the movies on their own, run the following; without `--all` it prepares only the title and its static fallback.
    ```bash
    python3 tools/transcode_movies.py --obb out_vita_data/main.200463000.com.rayark.implosion.obb --out-dir out_vita_data/movie_vita --all
    ```
