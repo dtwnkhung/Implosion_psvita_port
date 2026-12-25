@@ -1,5 +1,6 @@
 #include "loader/so_util.h"
 #include "loader/unlock_hooks.h"
+#include "loader/compat_hooks.h"
 #include "reimpl/dynlib.h"
 #include "reimpl/egl_shim.h"
 #include "reimpl/input_vita.h"
@@ -105,6 +106,7 @@ int main(int argc, char *argv[]) {
                                 egl_shim_no_skill_cooldown(),
                                 egl_shim_no_skill_energy(),
                                 egl_shim_one_hit_kill());
+    il2cpp_compat_hooks_install(&g_mod_il2cpp);
 
     unity_jni_init();
 

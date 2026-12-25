@@ -42,6 +42,7 @@ add_executable(${PROJECT_NAME}
   src/main.c
   src/loader/so_util.c
   src/loader/unlock_hooks.c
+  src/loader/compat_hooks.c
   src/reimpl/logger.c
   src/reimpl/vgl_diagnostics.c
   src/reimpl/hang_diag.c

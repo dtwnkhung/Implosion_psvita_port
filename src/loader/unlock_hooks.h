@@ -31,6 +31,15 @@ void il2cpp_unlock_hooks_update(int enable_full_version,
                                 int enable_no_skill_cooldown, int enable_no_skill_energy,
                                 int enable_one_hit_kill);
 
+// Shared preimage-verified ARM hook installer for libil2cpp.so (also used by compat_hooks.c).
+// Verifies the two 32-bit ARM instructions at rva match exp0/exp1 before patching.
+// When out_tramp is non-NULL, allocates a 16-byte trampoline in mod's patch pool.
+// Returns 1 on success, 0 if skipped due to preimage mismatch or patch pool exhaustion.
+int il2cpp_install_arm_hook_tagged(so_module *mod, const char *log_tag,
+                                   const char *name, uint32_t rva,
+                                   uint32_t exp0, uint32_t exp1,
+                                   uintptr_t dst, uintptr_t *out_tramp);
+
 #ifdef __cplusplus
 }
 #endif

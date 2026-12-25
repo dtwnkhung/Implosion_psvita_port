@@ -822,20 +822,23 @@ static void hook_hurtable_hurt(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr
     if (g_orig_hurtable_hurt) g_orig_hurtable_hurt(a0, a1, a2, a3);
 }
 
-static int install_arm_hook(so_module *mod, const char *name, uint32_t rva,
-                            uint32_t exp0, uint32_t exp1, uintptr_t dst,
-                            uintptr_t *out_tramp) {
+int il2cpp_install_arm_hook_tagged(so_module *mod, const char *log_tag,
+                                   const char *name, uint32_t rva,
+                                   uint32_t exp0, uint32_t exp1,
+                                   uintptr_t dst, uintptr_t *out_tramp) {
+    if (!mod || !mod->load_addr) return 0;
+    const char *tag = (log_tag && log_tag[0]) ? log_tag : "UNLOCK";
     uintptr_t addr = mod->load_addr + (uintptr_t)rva;
     const uint32_t *insns = (const uint32_t *)addr;
     if (insns[0] != exp0 || insns[1] != exp1) {
-        LOGW("[UNLOCK] Preimage mismatch at %s (0x%08x): got [%08x %08x], expected [%08x %08x] - skipped",
-             name, (unsigned)rva, (unsigned)insns[0], (unsigned)insns[1],
+        LOGW("[%s] Preimage mismatch at %s (0x%08x): got [%08x %08x], expected [%08x %08x] - skipped",
+             tag, name, (unsigned)rva, (unsigned)insns[0], (unsigned)insns[1],
              (unsigned)exp0, (unsigned)exp1);
         return 0;
     }
     if (out_tramp) {
         if (mod->patch_head + 16u > mod->patch_base + mod->patch_size) {
-            LOGE("[UNLOCK] Patch pool exhausted at %s", name);
+            LOGE("[%s] Patch pool exhausted at %s", tag, name);
             return 0;
         }
         uint32_t *tramp = (uint32_t *)mod->patch_head;
@@ -849,6 +852,12 @@ static int install_arm_hook(so_module *mod, const char *name, uint32_t rva,
     }
     hook_addr(addr, dst);
     return 1;
+}
+
+static int install_arm_hook(so_module *mod, const char *name, uint32_t rva,
+                            uint32_t exp0, uint32_t exp1, uintptr_t dst,
+                            uintptr_t *out_tramp) {
+    return il2cpp_install_arm_hook_tagged(mod, "UNLOCK", name, rva, exp0, exp1, dst, out_tramp);
 }
 
 static void ensure_hook_groups_installed(so_module *mod) {
