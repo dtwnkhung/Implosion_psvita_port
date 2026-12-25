@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <psp2/kernel/threadmgr.h>
+
 // Target: libil2cpp.so (Android v1.5.6 unpacked, SHA-256 a0dde0adc78d914e2397f0091a354b8694080d40c6b2b4a516ab88e05b474d2a)
 enum {
     RVA_SCREEN_GET_WIDTH             = 0x00ecba10u,
@@ -107,5 +109,32 @@ void il2cpp_compat_hooks_install(so_module *mod) {
                                                 NULL);
 
     LOGI("[COMPAT] Installed %d/2 compatibility hooks (base=0x%08x)",
+         installed, (unsigned)mod->load_addr);
+}
+
+// Target: libunity.so (2018.4.14f1, SHA-256 7fc3e4ae6b0e7f0a9568b4dbf8aa512dd1d18a84f688fca6dd5bd9506bac889d)
+enum {
+    RVA_UNITY_CPU_RELAX = 0x007e8b74u, // `yield; bx lr`
+    SPIN_CALLS_PER_SLEEP = 64u,        // power of two
+    SPIN_SLEEP_US = 50u,
+};
+
+static unsigned g_spin_calls = 0;
+
+// Unity's job-group wait loop (0x7eb71c) and spinlock slow paths call this helper between polls. The
+// ARM `yield` hint never enters the kernel, and the Vita does not time-slice threads of equal priority,
+// so a waiting job worker could hold core 1 forever. If the GL thread, pinned to core 1, had just been
+// handed the malloc lock, it never ran again and every other thread blocked on malloc: loading hung.
+static void hook_unity_cpu_relax(void) {
+    unsigned n = __atomic_add_fetch(&g_spin_calls, 1u, __ATOMIC_RELAXED);
+    if ((n & (SPIN_CALLS_PER_SLEEP - 1u)) == 0u) sceKernelDelayThread(SPIN_SLEEP_US);
+}
+
+void unity_compat_hooks_install(so_module *mod) {
+    if (!mod || !mod->load_addr) return;
+    int installed = il2cpp_install_arm_hook_tagged(mod, "COMPAT", "libunity cpu_relax",
+                                                   RVA_UNITY_CPU_RELAX, 0xe320f001u, 0xe12fff1eu,
+                                                   (uintptr_t)hook_unity_cpu_relax, NULL);
+    LOGI("[COMPAT] Installed %d/1 libunity compatibility hooks (base=0x%08x)",
          installed, (unsigned)mod->load_addr);
 }

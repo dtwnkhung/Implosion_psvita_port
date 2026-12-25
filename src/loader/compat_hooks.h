@@ -15,6 +15,10 @@ extern "C" {
 //   entry 54 (start 525.22s -> 252.22s) so opening cutscene subtitles continue past 251.66s.
 void il2cpp_compat_hooks_install(so_module *mod);
 
+// Installs an always-on, preimage-verified hook on libunity.so's CPU-relax helper, so Unity's
+// busy-wait loops give up the core now and then (see compat_hooks.c for the deadlock it prevents).
+void unity_compat_hooks_install(so_module *mod);
+
 #ifdef __cplusplus
 }
 #endif

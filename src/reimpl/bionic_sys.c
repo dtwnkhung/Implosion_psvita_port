@@ -312,7 +312,8 @@ int bionic_usleep(unsigned int usec) {
 }
 
 int bionic_sched_yield(void) {
-    sceKernelDelayThread(0);
+    // A delay of 0 returns at once without giving up the core (measured on a real Vita); 1 us yields.
+    sceKernelDelayThread(1);
     return 0;
 }
 

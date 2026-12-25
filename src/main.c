@@ -107,6 +107,7 @@ int main(int argc, char *argv[]) {
                                 egl_shim_no_skill_energy(),
                                 egl_shim_one_hit_kill());
     il2cpp_compat_hooks_install(&g_mod_il2cpp);
+    unity_compat_hooks_install(&g_mod_unity);
 
     unity_jni_init();
 
